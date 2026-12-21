@@ -128,12 +128,15 @@ final class Cloud {
         if(!hash.toString().equals(uploaded.getString("md5Checksum")))throw new IOException("checksum");
     }
     private Runnable check=()->{};
-    void send(File dir,Runnable guard)throws Exception{
-        check=guard;
+    String folder()throws Exception{
         String name="WatchRelay-GB",mime="application/vnd.google-apps.folder";
         JSONObject f=find("name='"+name+"' and mimeType='"+mime+"' and 'root' in parents").optJSONObject(name);
         if(f==null)f=request("drive/v3/files?fields=id","application/json",bytes(new JSONObject().put("name",name).put("mimeType",mime).toString()));
-        String folder=f.getString("id");
+        return f.getString("id");
+    }
+    void send(File dir,Runnable guard)throws Exception{
+        check=guard;
+        String folder=folder();
         JSONObject files=find("'"+folder+"' in parents");
         File index=new File(dir,"GB_Health_Index.txt");
         for(File x:Objects.requireNonNull(dir.listFiles()))if(!x.equals(index))upload(x,folder,files);

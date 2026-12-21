@@ -5,6 +5,7 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <application android:allowBackup="false" android:label="WatchRelay" android:icon="@drawable/icon" android:theme="@android:style/Theme.Material.Light.NoActionBar">
         <service android:name=".SyncJob" android:exported="true" android:permission="android.permission.BIND_JOB_SERVICE"/>
+        <service android:name=".ChatJob" android:exported="true" android:permission="android.permission.BIND_JOB_SERVICE"/>
         <activity android:name=".MainActivity" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>

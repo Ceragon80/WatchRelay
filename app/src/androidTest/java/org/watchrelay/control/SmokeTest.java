@@ -126,6 +126,59 @@ public class SmokeTest {
             Recovery.configure(c);
         }
     }
+    @Test public void chatOnlyReadsOnNewRequest()throws Exception{
+        Context c=ApplicationProvider.getApplicationContext();
+        android.content.SharedPreferences p=SyncJob.prefs(c);
+        File file=new File(c.getFilesDir(),"chat.sqlite");
+        long t=System.currentTimeMillis()/1000-60;
+        try(SQLiteDatabase db=SQLiteDatabase.openOrCreateDatabase(file,(SQLiteDatabase.CursorFactory)null)){
+            db.execSQL("CREATE TABLE DEVICE (_id INTEGER, MODEL TEXT, TYPE_NAME TEXT)");
+            db.execSQL("INSERT INTO DEVICE VALUES (7,'Medes-L19L','HUAWEIWATCH4PRO'),(8,'Niki-B29W','HUAWEIWATCHFIT5PRO')");
+            db.execSQL("CREATE TABLE HUAWEI_ACTIVITY_SAMPLE (DEVICE_ID INTEGER,TIMESTAMP INTEGER,OTHER_TIMESTAMP INTEGER,SOURCE INTEGER,STEPS INTEGER,HEART_RATE INTEGER,SPO INTEGER,RESTING_HEART_RATE INTEGER)");
+            db.execSQL("INSERT INTO HUAWEI_ACTIVITY_SAMPLE VALUES (8,"+t+",0,11,9,65,99,66)");
+        }
+        String id="abcdef0123456789abcdef0123456789";
+        java.util.List<String> sent=new java.util.ArrayList<>();
+        class Poll extends SyncJob.Attempt{
+            String name;
+            Poll(String value){super(false);name=value;}
+            @Override boolean online(Context ctx){return true;}
+            @Override String command(Context ctx){return name;}
+            @Override void deliver(Context ctx,File dir,Runnable guard)throws Exception{
+                guard.run();
+                String raw=new String(java.nio.file.Files.readAllBytes(new File(dir,"GB_Health_Index.txt").toPath()));
+                sent.add(raw);
+            }
+            void runCheck()throws Exception{
+                java.util.concurrent.CountDownLatch latch=new java.util.concurrent.CountDownLatch(1);
+                ChatJob.check(c,this,latch::countDown);
+                assertTrue(latch.await(60,java.util.concurrent.TimeUnit.SECONDS));
+            }
+        }
+        p.edit().clear().putString("uri",android.net.Uri.fromFile(file).toString())
+                .putBoolean("cloud",true).putBoolean("chat",true).putInt("interval",0).commit();
+        try{
+            assertFalse(Recovery.enabled(c));
+            assertTrue(ChatJob.job(c,ChatJob.POLL).isPersisted());
+            new Poll(ChatJob.IDLE).runCheck();
+            new Poll("WR_Request_unsafe.txt").runCheck();
+            assertFalse(p.contains("report"));
+            String name=ChatJob.PREFIX+id+".txt";
+            new Poll(name).runCheck();
+            assertEquals(p.getString("log",""),1,sent.size());
+            assertTrue(sent.get(0).contains(id));
+            assertTrue(sent.get(0).contains("chat_request"));
+            assertEquals(id,p.getString("chatDone",""));
+            assertFalse(p.contains("autoSent"));
+            new Poll(name).runCheck();
+            ChatJob.disable(c);
+            new Poll(ChatJob.PREFIX+id.replace('a','1')+".txt").runCheck();
+            assertEquals(1,sent.size());
+        }finally{
+            p.edit().clear().commit();
+            ChatJob.disable(c);
+        }
+    }
     @Test public void opensAndProcessesFixture() throws Exception {
         Context c=ApplicationProvider.getApplicationContext();
         File file=new File(c.getFilesDir(),"synthetic.sqlite");

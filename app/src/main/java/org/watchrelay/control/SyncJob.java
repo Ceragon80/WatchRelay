@@ -23,6 +23,7 @@ public final class SyncJob extends JobService {
         if(minutes==0)js.cancel(ID);
         else if(js.schedule(new JobInfo.Builder(ID,new ComponentName(c,SyncJob.class))
                 .setPeriodic(minutes*60000L).setPersisted(true).build())!=JobScheduler.RESULT_SUCCESS)return false;
+        if(minutes>0)ChatJob.disable(c);
         prefs(c).edit().putInt("interval",minutes).apply();Recovery.configure(c);return true;
     }
     static String at(long ts){
@@ -62,8 +63,14 @@ public final class SyncJob extends JobService {
     }
     static class Attempt {
         final boolean retry;
+        String request="";
+        boolean allowed(Context c){return !stopped && (request.isEmpty()?Recovery.enabled(c):ChatJob.enabled(c));}
         volatile boolean stopped;
         Attempt(boolean retry){this.retry=retry;}
+        String command(Context c)throws Exception{
+            SharedPreferences p=prefs(c);
+            return ChatJob.read(new Cloud(c),p.getString("chatFile",""),p.getString("chatFolder",""));
+        }
         void observe(Context c){Recovery.configure(c);}
         boolean online(Context c){return Recovery.online(c);}
         void deliver(Context c,File reports,Runnable guard)throws Exception{
@@ -75,6 +82,8 @@ public final class SyncJob extends JobService {
         final boolean retry=task!=null&&task.retry;
         final boolean automatic=task!=null;
         final Attempt attempt=automatic?task:new Attempt(false);
+        final boolean chat=!attempt.request.isEmpty();
+        if(chat&&!attempt.allowed(context))return false;
         attempt.observe(context);
         if(retry&&!Recovery.pending(context))return false;
         final long epoch=Recovery.losses;
@@ -88,7 +97,7 @@ public final class SyncJob extends JobService {
             String phase="Создание временной папки";
             String detail="";
 
-            String mode=retry?"Повтор после сбоя":automatic?"Авто":"Вручную";
+            String mode=chat?"Запрос чата":retry?"Повтор после сбоя":automatic?"Авто":"Вручную";
             String result="Сбой";
             boolean success=false,late=false;
             try{
@@ -105,7 +114,7 @@ public final class SyncJob extends JobService {
                 if(!Python.isStarted())Python.start(new AndroidPlatform(c));
                 String json=Python.getInstance().getModule("engine").callAttr("generate",dir.getAbsolutePath(),
                         p.getString("first","Fit5"),p.getInt("days",14),phone,
-                        retry?"network_retry":automatic?"scheduled":"manual",p.getInt("interval",0),p.getLong("autoSent",0)).toString();
+                        chat?"chat_request":retry?"network_retry":automatic?"scheduled":"manual",p.getInt("interval",0),p.getLong("autoSent",0),attempt.request).toString();
                 JSONObject obj=new JSONObject(json);
                 late=System.currentTimeMillis()/1000-latest(obj)>p.getInt("age",30)*60L;
                 phase="Сохранение отчёта";
@@ -116,11 +125,12 @@ public final class SyncJob extends JobService {
                 wipe(old);wipe(dir);
                 p.edit().putString("report",json).putString("reserve",obj.optString("reserve")).apply();
                 result="Локальный отчёт готов";
+                if(chat&&!attempt.allowed(c))throw new CancellationException();
                 if(p.getBoolean("cloud",false)){
                     phase="Отчёт на телефоне. Диск не подтверждён, проверьте сеть и вход";
                     p.edit().putString("state","Сверка с Google Диском…").apply();
                     Runnable guard=()->{
-                        if(!p.getBoolean("cloud",false)||(automatic&&(task.stopped||!Recovery.enabled(c))))
+                        if(!p.getBoolean("cloud",false)||(automatic&&!attempt.allowed(c)))
                             throw new CancellationException();
                         if(epoch!=Recovery.losses||!attempt.online(c))throw new IllegalStateException("offline");
                     };
@@ -145,7 +155,9 @@ public final class SyncJob extends JobService {
                     result="Файлы на Диске проверены";
                     long confirmed=System.currentTimeMillis()/1000;
                     SharedPreferences.Editor delivery=p.edit().putLong("sent",confirmed).putString("driveStatus","Диск подключён · файлы проверены");
-                    if(automatic)delivery.putLong("autoSent",confirmed);
+                    if(chat)delivery.putString("chatDone",attempt.request).putLong("chatSent",confirmed)
+                        .putString("chatStatus","Ответ подтверждён · "+at(confirmed));
+                    else if(automatic)delivery.putLong("autoSent",confirmed);
                     delivery.apply();
                 }
                 success=true;

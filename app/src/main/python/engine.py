@@ -327,7 +327,7 @@ def minutes(db,phone,start,end,devices,order,issues):
         if state in ('ambiguous','unavailable'):issues['Phone']=state
     return selected,state,count
 
-def generate(folder,first,days,phone,trigger='manual',interval=0,previous_auto=0):
+def generate(folder,first,days,phone,trigger='manual',interval=0,previous_auto=0,request_id=''):
     global DB
     base=Path(folder)
     out=base/'out'
@@ -341,6 +341,7 @@ def generate(folder,first,days,phone,trigger='manual',interval=0,previous_auto=0
         m['priority']=order+(['Phone'] if phone else [])
         picked,state,count=minutes(DB,base/'hc' if phone else None,start,now,devs,order,m['issues'])
         m['sync']={'trigger':trigger,'interval_min':interval,'previous_auto_drive_msk':stamp(previous_auto) if previous_auto else None}
+        if request_id:m['sync']['request_id']=request_id
         m['phone_steps']={'status':state,'minutes_used':count}
         label={'off':'Резерв телефона выключен','empty':'Нет шагов этой модели телефона за период',
                'ambiguous':'Несколько источников телефона, шаги пропущены','unavailable':'Не удалось прочитать шаги Health Connect',

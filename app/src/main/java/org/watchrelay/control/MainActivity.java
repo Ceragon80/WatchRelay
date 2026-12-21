@@ -64,8 +64,15 @@ public class MainActivity extends Activity {
         });
         root.setPadding(dp(16),dp(18),dp(16),dp(28));scroll.addView(root);setContentView(scroll);
     }
-    protected void onResume(){super.onResume();p.registerOnSharedPreferenceChangeListener(listener);tick.run();}
-    protected void onPause(){if(screenshots)setScreens(false);p.unregisterOnSharedPreferenceChangeListener(listener);timer.removeCallbacks(tick);super.onPause();}
+    final Runnable pollChat=new Runnable(){
+        public void run(){
+            if(ChatJob.enabled(MainActivity.this)&&!SyncJob.busy)
+                ChatJob.check(MainActivity.this,new SyncJob.Attempt(false),()->{});
+            timer.postDelayed(this,15000);
+        }
+    };
+    protected void onResume(){super.onResume();timer.post(pollChat);p.registerOnSharedPreferenceChangeListener(listener);tick.run();}
+    protected void onPause(){timer.removeCallbacks(pollChat);if(screenshots)setScreens(false);p.unregisterOnSharedPreferenceChangeListener(listener);timer.removeCallbacks(tick);super.onPause();}
     void toast(String msg){Toast.makeText(this,msg,Toast.LENGTH_LONG).show();}
     void confirm(String msg,Runnable action){
         new AlertDialog.Builder(this).setMessage(msg).setNegativeButton("Отмена",null)
@@ -104,7 +111,7 @@ public class MainActivity extends Activity {
         boolean busy=SyncJob.busy,cloud=p.getBoolean("cloud",false),file=!p.getString("uri","").isEmpty();
         long now=System.currentTimeMillis()/1000;
         label(root,"WatchRelay",29,ink,true);
-        label(root,"1.0  /  БЕТА 5     •     Время МСК",13,muted,false).setPadding(0,0,0,dp(16));
+        label(root,"1.0  /  БЕТА 6     •     Время МСК",13,muted,false).setPadding(0,0,0,dp(16));
         LinearLayout c=card(ink);
         String pick=null;
         for(String d:devices){
@@ -124,7 +131,27 @@ public class MainActivity extends Activity {
         String priorities=name(first)+" → "+name(devices[1])+(p.getBoolean("phone",false)&&!file?" → телефон":"");
         label(root,priorities,15,ink,true);
         label(root,scheduled?"Автосбор  ·  "+p.getInt("interval",0)+" мин":"Автосбор выключен",14,muted,false);
-        if(!busy&&!file&&(!scheduled||p.getInt("interval",0)!=15||!p.getBoolean("phone",false)||!first.equals("Fit5")))
+        boolean chat=ChatJob.enabled(this);
+        c=card(Color.WHITE);
+        label(c,chat?"Только по запросу":"Режим обновления",19,ink,true);
+        if(chat){
+            label(c,"Проверка команд при открытом приложении каждые 15 с, в фоне примерно раз в 15 мин. Android может задерживать проверку.",14,muted,false);
+            label(c,"Проверка  "+at(p.getLong("chatCheck",0))+"  ·  Ответ  "+at(p.getLong("chatSent",0)),14,ink,false);
+            button(c,"Скопировать инструкцию для чата",false,()->{
+                String prompt="Когда я прошу обновить данные часов, используй Google Диск. Сгенерируй новый ID из 32 строчных шестнадцатеричных символов. Переименуй только мой служебный файл с ID "+p.getString("chatFile","")+" в WR_Request_<ID>.txt, подставив новый ID без скобок. Не создавай второй файл. Проверь GB_Health_Index.txt в папке "+p.getString("chatFolder","")+". Запрос выполнен, только если sync.trigger равен chat_request и sync.request_id совпадает с новым ID. Если ответа пока нет, скажи, что ожидается обновление, сохрани ID и при повторной проверке используй его же. Укажи время отчёта, последнего измерения и источник. Для показателей используй WR_Minutes.txt, для тренировок WR_Workouts.txt. Приоритет Fit 5 Pro, Watch 4 Pro, телефон только для пропусков шагов. Не складывай дубли.";
+                getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("WatchRelay",prompt));
+                toast("Инструкция скопирована");
+            });
+            button(c,"Отключить запросы чата",false,()->ChatJob.disable(this));
+        }else if(!busy){
+            if(cloud)button(c,"Только по запросу ChatGPT",true,()->confirm(
+                "Отключить плановую выгрузку и проверять личный файл WR_Request_ на Диске? Новая команда с доступом на запись запускает полный отчёт, включая ЭКГ. В фоне проверяем примерно каждые 15 минут. Ручная кнопка останется.",
+                ()->ChatJob.setup(this)));
+            else label(c,"Для запросов чата подключите Google Диск.",14,muted,false);
+            if(scheduled)button(c,"Выключить автосбор",false,()->SyncJob.schedule(this,0));
+        }
+        if(p.contains("chatStatus"))label(c,p.getString("chatStatus",""),14,ink,false);
+        if(!chat&&!busy&&!file&&(!scheduled||p.getInt("interval",0)!=15||!p.getBoolean("phone",false)||!first.equals("Fit5")))
             button(root,"Включить три источника и автосбор",true,()->confirm(
                 "Fit 5 Pro → Watch 4 Pro → телефон для пропусков шагов. Для этого нужна временная локальная копия базы Health Connect. Автосбор каждые 15 минут с возможными задержками Android. "+
                 (cloud?"Отчёты будут отправляться на подключённый Диск.":"Сохранение только на телефоне."),()->{
@@ -135,9 +162,9 @@ public class MainActivity extends Activity {
                 SyncJob.submit(this,null);
             }));
         button(root,"Скопировать диагностику",false,()->{
-            String msg="WatchRelay beta 5 · Android "+Build.VERSION.SDK_INT+" · "+(file?"SQLite":"ROOT")+" · "+
+            String msg="WatchRelay beta 6 · Android "+Build.VERSION.SDK_INT+" · "+(file?"SQLite":"ROOT")+" · "+
                     (SyncJob.busy?p.getString("state",""):p.getString("log","Нет событий").split("\n")[0]);
-            getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("WatchRelay",msg+" · "+p.getString("driveStatus","")+" · "+priorities+" · расписание "+(scheduled?p.getInt("interval",0):0)+" мин · авто на Диске "+at(p.getLong("autoSent",0))+" · "+p.getString("reserve","")));
+            getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("WatchRelay",msg+" · "+p.getString("driveStatus","")+" · "+priorities+" · запросы чата "+chat+" · расписание "+(scheduled?p.getInt("interval",0):0)+" мин · авто на Диске "+at(p.getLong("autoSent",0))+" · "+p.getString("reserve","")));
             toast("Скопировано без показателей здоровья");
         });
         button(root,screenshots?"Запретить снимки экрана":"Разрешить скриншот до выхода",false,()->{
@@ -186,7 +213,7 @@ public class MainActivity extends Activity {
             number(c,"Порог задержки, мин","age",30,5,15,30,60,120);
             number(c,"Автосбор, мин","interval",0,0,15,30,60,180);
             boolean pending=getSystemService(android.app.job.JobScheduler.class).getPendingJob(SyncJob.ID)!=null;
-            label(c,(pending?"Задание зарегистрировано":"Задания нет")+". 0 выключает автосбор. Android может задерживать запуск.",14,muted,false);
+            label(c,(pending?"Задание зарегистрировано":"Задания нет")+". 0 выключает автосбор. Выбор интервала отключает режим чата. Android может задерживать запуск.",14,muted,false);
             c=card(Color.WHITE);label(c,"Google Диск",19,ink,true);
             label(c,"Папка WatchRelay-GB  ·  "+(cloud?"выгрузка включена":"только локально"),14,muted,false);
             label(c,p.getString("driveStatus","При подключении проверим доступ без отправки файлов."),15,ink,true);
@@ -207,6 +234,7 @@ public class MainActivity extends Activity {
     void driveState(boolean enabled,String status){
         String line=SyncJob.at(System.currentTimeMillis()/1000)+"  "+status;
         p.edit().putBoolean("cloud",enabled).putString("driveStatus",line).apply();
+        if(!enabled)ChatJob.disable(this);
         Recovery.configure(this);
     }
     void auth(){
