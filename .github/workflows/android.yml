@@ -68,3 +68,35 @@ jobs:
           path: |
             WatchRelay.apk
             WatchRelay.sha256
+  smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Start clean Android emulator and exercise local sync
+        run: |
+          set -euo pipefail
+          sudo chmod 666 /dev/kvm
+          export PATH="$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+          sdkmanager "system-images;android-33;google_apis;x86_64" >/dev/null
+          echo no | avdmanager create avd -n relay -k "system-images;android-33;google_apis;x86_64"
+          emulator -avd relay -no-snapshot -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -cores 2 > /tmp/avd.log 2>&1 &
+          trap 'tail -20 /tmp/avd.log; adb emu kill || true' EXIT
+          timeout 240 bash -c 'until adb shell getprop sys.boot_completed 2>/dev/null | grep -q 1; do sleep 3; done'
+          adb shell input keyevent 82
+          gradle --no-daemon :app:connectedDebugAndroidTest || {
+            adb logcat -d -s AndroidRuntime:E TestRunner:E | tail -65
+            exit 1
+          }
