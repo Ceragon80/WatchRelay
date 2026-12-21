@@ -111,7 +111,7 @@ public class MainActivity extends Activity {
         boolean busy=SyncJob.busy,cloud=p.getBoolean("cloud",false),file=!p.getString("uri","").isEmpty();
         long now=System.currentTimeMillis()/1000;
         label(root,"WatchRelay",29,ink,true);
-        label(root,"1.0  /  БЕТА 6     •     Время МСК",13,muted,false).setPadding(0,0,0,dp(16));
+        label(root,"1.0  /  БЕТА 7     •     Время МСК",13,muted,false).setPadding(0,0,0,dp(16));
         LinearLayout c=card(ink);
         String pick=null;
         for(String d:devices){
@@ -138,7 +138,7 @@ public class MainActivity extends Activity {
             label(c,"Проверка команд при открытом приложении каждые 15 с, в фоне примерно раз в 15 мин. Android может задерживать проверку.",14,muted,false);
             label(c,"Проверка  "+at(p.getLong("chatCheck",0))+"  ·  Ответ  "+at(p.getLong("chatSent",0)),14,ink,false);
             button(c,"Скопировать инструкцию для чата",false,()->{
-                String prompt="Когда я прошу обновить данные часов, используй Google Диск. Сгенерируй новый ID из 32 строчных шестнадцатеричных символов. Переименуй только мой служебный файл с ID "+p.getString("chatFile","")+" в WR_Request_<ID>.txt, подставив новый ID без скобок. Не создавай второй файл. Проверь GB_Health_Index.txt в папке "+p.getString("chatFolder","")+". Запрос выполнен, только если sync.trigger равен chat_request и sync.request_id совпадает с новым ID. Если ответа пока нет, скажи, что ожидается обновление, сохрани ID и при повторной проверке используй его же. Укажи время отчёта, последнего измерения и источник. Для показателей используй WR_Minutes.txt, для тренировок WR_Workouts.txt. Приоритет Fit 5 Pro, Watch 4 Pro, телефон только для пропусков шагов. Не складывай дубли.";
+                String prompt="Когда я прошу обновить данные часов, используй Google Диск. Сгенерируй новый ID из 32 строчных шестнадцатеричных символов. Переименуй только мой служебный файл с ID "+p.getString("chatFile","")+" в WR_Request_<ID>.txt, подставив новый ID без скобок. Не создавай второй файл. Проверь GB_Health_Index.txt в папке "+p.getString("chatFolder","")+". Запрос выполнен, только если sync.trigger равен chat_request и sync.request_id совпадает с новым ID. Если ответа пока нет, скажи, что ожидается обновление, сохрани ID и при повторной проверке используй его же. Укажи время отчёта, последнего измерения и источник. Для показателей используй WR_Minutes.txt. ACTIVE_KCAL — оценка активных ккал за минуту. Итог за день бери из active_kcal_msk за нужную дату, укажи охват minutes и источники by_device. Пропуски не считай нулями. Калории тренировки к дневной оценке не прибавляй. Для тренировок WR_Workouts.txt. Приоритет Fit 5 Pro, Watch 4 Pro, телефон только для пропусков шагов. Не складывай дубли.";
                 getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("WatchRelay",prompt));
                 toast("Инструкция скопирована");
             });
@@ -162,7 +162,7 @@ public class MainActivity extends Activity {
                 SyncJob.submit(this,null);
             }));
         button(root,"Скопировать диагностику",false,()->{
-            String msg="WatchRelay beta 6 · Android "+Build.VERSION.SDK_INT+" · "+(file?"SQLite":"ROOT")+" · "+
+            String msg="WatchRelay beta 7 · Android "+Build.VERSION.SDK_INT+" · "+(file?"SQLite":"ROOT")+" · "+
                     (SyncJob.busy?p.getString("state",""):p.getString("log","Нет событий").split("\n")[0]);
             getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("WatchRelay",msg+" · "+p.getString("driveStatus","")+" · "+priorities+" · запросы чата "+chat+" · расписание "+(scheduled?p.getInt("interval",0):0)+" мин · авто на Диске "+at(p.getLong("autoSent",0))+" · "+p.getString("reserve","")));
             toast("Скопировано без показателей здоровья");
@@ -183,6 +183,16 @@ public class MainActivity extends Activity {
             StringBuilder totals=new StringBuilder("Шаги за день отчёта");
             if(steps!=null)for(String d:new String[]{devices[0],devices[1],"Phone"})if(steps.has(d))totals.append("\n").append(d.equals("Phone")?"Телефон ≈":name(d)).append("  ").append(steps.optString(d));
             label(c,totals.toString(),15,ink,false);
+            JSONObject energy=data.optJSONObject("energy");
+            if(energy==null)label(c,"Активные калории за день · нет данных",15,muted,false);
+            else{
+                label(c,String.format(Locale.forLanguageTag("ru"),"Активные калории за день  ≈ %.1f ккал",energy.optDouble("total")),17,ink,true);
+                JSONObject by=energy.optJSONObject("by_device");
+                StringBuilder info=new StringBuilder("Минут с данными  "+energy.optInt("minutes"));
+                if(by!=null)for(String d:devices)if(by.has(d))
+                    info.append(String.format(Locale.forLanguageTag("ru"),"\n%s  ≈ %.1f ккал",name(d),by.optDouble(d)));
+                label(c,info+"\nПо минутам часов. Калории тренировок отдельно не прибавлять.",14,muted,false);
+            }
             JSONObject w=data.optJSONObject("lastWorkout");
             if(w!=null)label(c,"Тренировок  "+data.optInt("workouts")+"\n"+w.optString("title")+"  ·  "+w.optString("active_kcal")+" ккал\n"+w.optString("start"),15,ink,false);
             if(data.has("reserve"))label(c,data.optString("reserve"),14,muted,false);

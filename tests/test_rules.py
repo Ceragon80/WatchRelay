@@ -8,6 +8,26 @@ class RuleTests(unittest.TestCase):
         p={1:{'W4':{0},'Fit5':{9}},2:{'W4':{1,2},'Fit5':{4}}}
         self.assertEqual(e.select(p,['W4','Fit5']),{1:(0,'W4'),2:(4,'Fit5')})
         self.assertEqual(e.select(p,['Fit5','W4'])[1],(9,'Fit5'))
+    def test_active_energy(self):
+        db=sqlite3.connect(':memory:')
+        db.row_factory=sqlite3.Row
+        db.executescript("""
+        CREATE TABLE HUAWEI_ACTIVITY_SAMPLE(DEVICE_ID,TIMESTAMP,OTHER_TIMESTAMP,SOURCE,HEART_RATE,STEPS,SPO,RESTING_HEART_RATE,CALORIES);
+        INSERT INTO HUAWEI_ACTIVITY_SAMPLE VALUES
+        (1,60,120,11,-1,0,-1,-1,888),(2,60,120,11,-1,0,-1,-1,590),
+        (2,120,60,11,-1,0,-1,-1,590),(1,120,180,11,-1,0,-1,-1,410),
+        (2,180,240,11,-1,0,-1,-1,0),(1,180,240,11,-1,0,-1,-1,999),
+        (2,240,300,11,-1,0,-1,-1,65535),(1,240,300,11,-1,0,-1,-1,-1),
+        (2,300,360,13,-1,0,-1,-1,399);
+        """)
+        data=e.minutes(db,None,0,400,{1:'W4',2:'Fit5'},['Fit5','W4'],{})[0]['ACTIVE_KCAL']
+        self.assertEqual(data,{1:(.59,'Fit5'),2:(.41,'W4'),3:(0,'Fit5')})
+        summary=e.daily_energy(data)['1970-01-01']
+        self.assertEqual((summary['total'],summary['minutes']),(1,3))
+        self.assertEqual(summary['by_device'],{'Fit5':.59,'W4':.41})
+        self.assertEqual(e.daily_energy({}),{})
+        db.close()
+
     def test_phone(self):
         r=[dict(a=0,b=120000,v=20)]*2
         self.assertEqual(e.phone_steps(r,0,120,{0}),{1:10})
@@ -43,6 +63,7 @@ INSERT INTO BASE_ACTIVITY_SUMMARY VALUES(8,'private-title',{t*1000},'{{"active_c
             for f in (p/'out').glob('WR_*'):
                 self.assertNotIn('private-title',f.read_text())
                 self.assertNotIn('USER_ID',f.read_text())
+            self.assertNotIn('ACTIVE_KCAL',json.loads(raw))
             (p/'out').rename(p/'old')
             with sqlite3.connect(p/'gb') as changed:
                 changed.execute("INSERT INTO HUAWEI_ACTIVITY_SAMPLE VALUES (8,?,0,11,3,78,99,66,777)",(t+65,))

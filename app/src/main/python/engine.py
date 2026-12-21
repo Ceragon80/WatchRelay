@@ -307,15 +307,19 @@ def reserve(db,model,manufacturer,start,end,steps):
 
 def minutes(db,phone,start,end,devices,order,issues):
     pools=defaultdict(lambda:defaultdict(lambda:defaultdict(set)))
-    for row in db.execute("""SELECT DEVICE_ID,TIMESTAMP,OTHER_TIMESTAMP,SOURCE,HEART_RATE,STEPS,SPO,RESTING_HEART_RATE
+    columns={r[1].upper() for r in db.execute("PRAGMA table_info(HUAWEI_ACTIVITY_SAMPLE)")}
+    cal="CALORIES" if "CALORIES" in columns else "NULL AS CALORIES"
+    for row in db.execute(f"""SELECT DEVICE_ID,TIMESTAMP,OTHER_TIMESTAMP,SOURCE,HEART_RATE,STEPS,SPO,RESTING_HEART_RATE,{cal}
         FROM HUAWEI_ACTIVITY_SAMPLE WHERE TIMESTAMP BETWEEN ? AND ?""",(start,end)):
         dev=devices.get(row[0])
         if not dev or 0<row[2]<row[1]:continue
-        for key,cap,low in [('HEART_RATE',254,1),('STEPS',65534,0),('SPO',100,1),('RESTING_HEART_RATE',254,1)]:
+        for key,cap,low in [('HEART_RATE',254,1),('STEPS',65534,0),('CALORIES',65534,0),('SPO',100,1),('RESTING_HEART_RATE',254,1)]:
             v=row[key]
             if key!='RESTING_HEART_RATE' and row[3]!=11:continue
             if type(v)==int and low<=v<=cap:pools[key][row[1]//60][dev].add(v)
     selected={k:select(v,order) for k,v in pools.items()}
+    # Activity calories are raw cal. Resolve source conflicts before conversion.
+    selected['ACTIVE_KCAL']={k:(v/1000,d) for k,(v,d) in selected.pop('CALORIES',{}).items()}
     steps=selected.setdefault('STEPS',{})
     state,count='off',0
     if phone:
@@ -326,6 +330,20 @@ def minutes(db,phone,start,end,devices,order,issues):
         except Exception:state='unavailable'
         if state in ('ambiguous','unavailable'):issues['Phone']=state
     return selected,state,count
+
+def daily_energy(points):
+    days={}
+    for minute,(kcal,device) in sorted(points.items()):
+        ts=stamp(minute*60)
+        d=days.setdefault(ts[:10],dict(by_device={},minutes=0))
+        d['minutes']+=1
+        d['by_device'][device]=d['by_device'].get(device,0)+round(kcal*1000)
+        d['last_msk']=ts
+        d['last_device']=device
+    for d in days.values():
+        d['total']=sum(d['by_device'].values())/1000
+        d['by_device']={k:v/1000 for k,v in d['by_device'].items()}
+    return days
 
 def generate(folder,first,days,phone,trigger='manual',interval=0,previous_auto=0,request_id=''):
     global DB
@@ -359,14 +377,16 @@ def generate(folder,first,days,phone,trigger='manual',interval=0,previous_auto=0
         d=totals.setdefault(day,defaultdict(float))
         d[v[1]]+=v[0]
     m['steps_msk']={d:{k:round(v,2) for k,v in a.items()} for d,a in totals.items()}
+    m['active_kcal_msk']=daily_energy(picked['ACTIVE_KCAL'])
     m['workouts']='WR_Workouts.txt'
     m['minutes']='WR_Minutes.txt'
     with (out/m['minutes']).open('w',encoding='utf-8') as f:
         for i in sorted(set().union(*(v.keys() for v in picked.values()))):
             f.write(pack(dict(time=stamp(i*60),**{k:v[i] for k,v in picked.items() if i in v}))+'\n')
     m['files']={f.name:hashlib.md5(f.read_bytes()).hexdigest() for f in out.iterdir()}
-    write(out/INDEX,'WatchRelay | МСК. В WR_Minutes.txt для каждого показателя [значение, источник]. Шаги Phone — оценка. Не складывать с исходными рядами. Для тренировок учитывать status=use, active_kcal. Проверять issues.\n'+pack(m)+'\n')
+    write(out/INDEX,'WatchRelay | МСК. В WR_Minutes.txt для каждого показателя [значение, источник]. ACTIVE_KCAL — оценка активных ккал по минутам (CALORIES / 1000). Итог active_kcal_msk. Не прибавлять к нему калории тренировок. Шаги Phone — оценка. Не складывать с исходными рядами. Для тренировок учитывать status=use, active_kcal. Проверять issues.\n'+pack(m)+'\n')
     result={'at':now,'reserve':label,'trigger':trigger,'issues':list(m['issues']),'files':len(m['files'])+1,
+            'energy':m['active_kcal_msk'].get(stamp(now)[:10]),
             'steps':m['steps_msk'].get(stamp(now)[:10],{}),'workouts':len(workouts),
             'tables':{k:v['rows'] for k,v in m['tables'].items() if v['rows']},
             'lastWorkout':next((a for a in workouts if a['status']=='use'),None)}
