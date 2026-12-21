@@ -294,6 +294,17 @@ def select(pool,order):
                 break
     return selected
 
+def reserve(db,model,manufacturer,start,end,steps):
+    spans=list(db.execute("""SELECT s.start_time a,s.end_time b,s.count v,s.app_info_id app
+       FROM steps_record_table s JOIN device_info_table d ON d.row_id=s.device_info_id
+       WHERE lower(d.manufacturer)=lower(?) AND d.model=? AND s.end_time>? AND s.end_time<=?
+       AND s.start_time<s.end_time AND s.count>=0""",(manufacturer,model,start*1000,end*1000)))
+    if not spans:return 'empty',0
+    if len({r['app'] for r in spans})!=1:return 'ambiguous',0
+    fill=phone_steps(spans,start,end,steps)
+    for minute,value in fill.items():steps[minute]=(round(value,5),'Phone')
+    return 'ready',len(fill)
+
 def minutes(db,phone,start,end,devices,order,issues):
     pools=defaultdict(lambda:defaultdict(lambda:defaultdict(set)))
     for row in db.execute("""SELECT DEVICE_ID,TIMESTAMP,OTHER_TIMESTAMP,SOURCE,HEART_RATE,STEPS,SPO,RESTING_HEART_RATE
@@ -306,21 +317,17 @@ def minutes(db,phone,start,end,devices,order,issues):
             if type(v)==int and low<=v<=cap:pools[key][row[1]//60][dev].add(v)
     selected={k:select(v,order) for k,v in pools.items()}
     steps=selected.setdefault('STEPS',{})
+    state,count='off',0
     if phone:
         try:
             from android.os import Build
             with contextlib.closing(connect(phone)) as hc:
-                spans=list(hc.execute("""SELECT s.start_time a,s.end_time b,s.count v,s.app_info_id app
-                  FROM steps_record_table s JOIN device_info_table d ON d.row_id=s.device_info_id
-                  WHERE lower(d.manufacturer)=lower(?) AND d.model=? AND s.end_time>? AND s.end_time<=?
-                  AND s.start_time<s.end_time AND s.count>=0""",(str(Build.MANUFACTURER),str(Build.MODEL),start*1000,end*1000)))
-                if len({r['app'] for r in spans})!=1:raise ValueError()
-                for minute,value in phone_steps(spans,start,end,steps).items():
-                    steps[minute]=(round(value,5),'Phone')
-        except Exception:issues['Phone']='Нет однозначного источника шагов телефона'
-    return selected
+                state,count=reserve(hc,str(Build.MODEL),str(Build.MANUFACTURER),start,end,steps)
+        except Exception:state='unavailable'
+        if state in ('ambiguous','unavailable'):issues['Phone']=state
+    return selected,state,count
 
-def generate(folder,first,days,phone):
+def generate(folder,first,days,phone,trigger='manual',interval=0,previous_auto=0):
     global DB
     base=Path(folder)
     out=base/'out'
@@ -332,7 +339,12 @@ def generate(folder,first,days,phone):
         m=dump(out,now,days)
         devs=m['devices']
         m['priority']=order+(['Phone'] if phone else [])
-        picked=minutes(DB,base/'hc' if phone else None,start,now,devs,order,m['issues'])
+        picked,state,count=minutes(DB,base/'hc' if phone else None,start,now,devs,order,m['issues'])
+        m['sync']={'trigger':trigger,'interval_min':interval,'previous_auto_drive_msk':stamp(previous_auto) if previous_auto else None}
+        m['phone_steps']={'status':state,'minutes_used':count}
+        label={'off':'Резерв телефона выключен','empty':'Нет шагов этой модели телефона за период',
+               'ambiguous':'Несколько источников телефона, шаги пропущены','unavailable':'Не удалось прочитать шаги Health Connect',
+               'ready':f'Телефон проверен · минут резерва за период: {count}'}[state]
         try:
             rows=[r for r in DB.execute(QUERY,(start,)) if r['did'] in devs and r['e']<=now]
             workouts=convert(rows,first)
@@ -353,7 +365,7 @@ def generate(folder,first,days,phone):
             f.write(pack(dict(time=stamp(i*60),**{k:v[i] for k,v in picked.items() if i in v}))+'\n')
     m['files']={f.name:hashlib.md5(f.read_bytes()).hexdigest() for f in out.iterdir()}
     write(out/INDEX,'WatchRelay | МСК. В WR_Minutes.txt для каждого показателя [значение, источник]. Шаги Phone — оценка. Не складывать с исходными рядами. Для тренировок учитывать status=use, active_kcal. Проверять issues.\n'+pack(m)+'\n')
-    result={'at':now,'issues':list(m['issues']),'files':len(m['files'])+1,
+    result={'at':now,'reserve':label,'trigger':trigger,'issues':list(m['issues']),'files':len(m['files'])+1,
             'steps':m['steps_msk'].get(stamp(now)[:10],{}),'workouts':len(workouts),
             'tables':{k:v['rows'] for k,v in m['tables'].items() if v['rows']},
             'lastWorkout':next((a for a in workouts if a['status']=='use'),None)}

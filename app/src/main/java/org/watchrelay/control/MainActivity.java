@@ -98,12 +98,12 @@ public class MainActivity extends Activity {
         int y=scroll.getScrollY();root.removeAllViews();
         JSONObject data;
         try{data=new JSONObject(p.getString("report","{}"));}catch(Exception e){data=new JSONObject();}
-        String first=p.getString("first","W4");
+        String first=p.getString("first","Fit5");
         String[] devices={first,first.equals("W4")?"Fit5":"W4"};
         boolean busy=SyncJob.busy,cloud=p.getBoolean("cloud",false),file=!p.getString("uri","").isEmpty();
         long now=System.currentTimeMillis()/1000;
         label(root,"WatchRelay",29,ink,true);
-        label(root,"1.0  /  БЕТА 3     •     Время МСК",13,muted,false).setPadding(0,0,0,dp(16));
+        label(root,"1.0  /  БЕТА 4     •     Время МСК",13,muted,false).setPadding(0,0,0,dp(16));
         LinearLayout c=card(ink);
         String pick=null;
         for(String d:devices){
@@ -115,12 +115,27 @@ public class MainActivity extends Activity {
         if(pick!=null)label(c,"Измерение  "+at(SyncJob.time(data.optJSONObject(pick),"HEART_RATE")),15,Color.WHITE,false);
         label(c,"Отчёт  "+at(data.optLong("at"))+"\nДиск  "+at(p.getLong("sent",0)),14,0xffc7e9e3,false);
         label(c,busy?p.getString("state","Обработка…"):p.getString("log","Выберите источник и запустите проверку").split("\n")[0],14,Color.WHITE,false);
+        label(c,"Автовыгрузка на Диск  ·  "+at(p.getLong("autoSent",0)),14,0xffc7e9e3,false);
         if(p.contains("driveStatus"))label(c,p.getString("driveStatus",""),14,0xffc7e9e3,false);
         if(!busy)button(c,cloud?"Обновить и отправить на Диск":"Обновить на телефоне",true,()->SyncJob.submit(this,null));
+        boolean scheduled=getSystemService(android.app.job.JobScheduler.class).getPendingJob(SyncJob.ID)!=null;
+        String priorities=name(first)+" → "+name(devices[1])+(p.getBoolean("phone",false)&&!file?" → телефон":"");
+        label(root,priorities,15,ink,true);
+        label(root,scheduled?"Автосбор  ·  "+p.getInt("interval",0)+" мин":"Автосбор выключен",14,muted,false);
+        if(!busy&&!file&&(!scheduled||p.getInt("interval",0)!=15||!p.getBoolean("phone",false)||!first.equals("Fit5")))
+            button(root,"Включить три источника и автосбор",true,()->confirm(
+                "Fit 5 Pro → Watch 4 Pro → телефон для пропусков шагов. Для этого нужна временная локальная копия базы Health Connect. Автосбор каждые 15 минут с возможными задержками Android. "+
+                (cloud?"Отчёты будут отправляться на подключённый Диск.":"Сохранение только на телефоне."),()->{
+                if(!SyncJob.schedule(this,15)){toast("Планировщик недоступен");return;}
+                p.edit().putString("first","Fit5").putBoolean("phone",true).apply();
+                if(Build.VERSION.SDK_INT>=33&&checkSelfPermission("android.permission.POST_NOTIFICATIONS")!=PackageManager.PERMISSION_GRANTED)
+                    requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"},7);
+                SyncJob.submit(this,null);
+            }));
         button(root,"Скопировать диагностику",false,()->{
-            String msg="WatchRelay beta 3 · Android "+Build.VERSION.SDK_INT+" · "+(file?"SQLite":"ROOT")+" · "+
+            String msg="WatchRelay beta 4 · Android "+Build.VERSION.SDK_INT+" · "+(file?"SQLite":"ROOT")+" · "+
                     (SyncJob.busy?p.getString("state",""):p.getString("log","Нет событий").split("\n")[0]);
-            getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("WatchRelay",msg+" · "+p.getString("driveStatus","")));
+            getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("WatchRelay",msg+" · "+p.getString("driveStatus","")+" · "+priorities+" · расписание "+(scheduled?p.getInt("interval",0):0)+" мин · авто на Диске "+at(p.getLong("autoSent",0))+" · "+p.getString("reserve","")));
             toast("Скопировано без показателей здоровья");
         });
         button(root,screenshots?"Запретить снимки экрана":"Разрешить скриншот до выхода",false,()->{
@@ -137,10 +152,11 @@ public class MainActivity extends Activity {
             c=card(Color.WHITE);label(c,"Отчёт  ·  "+data.optInt("files")+" файлов",19,ink,true);
             JSONObject steps=data.optJSONObject("steps");
             StringBuilder totals=new StringBuilder("Шаги за день отчёта");
-            if(steps!=null)for(String d:new String[]{"W4","Fit5","Phone"})if(steps.has(d))totals.append("\n").append(d.equals("Phone")?"Телефон ≈":name(d)).append("  ").append(steps.optString(d));
+            if(steps!=null)for(String d:new String[]{devices[0],devices[1],"Phone"})if(steps.has(d))totals.append("\n").append(d.equals("Phone")?"Телефон ≈":name(d)).append("  ").append(steps.optString(d));
             label(c,totals.toString(),15,ink,false);
             JSONObject w=data.optJSONObject("lastWorkout");
             if(w!=null)label(c,"Тренировок  "+data.optInt("workouts")+"\n"+w.optString("title")+"  ·  "+w.optString("active_kcal")+" ккал\n"+w.optString("start"),15,ink,false);
+            if(data.has("reserve"))label(c,data.optString("reserve"),14,muted,false);
             label(c,"Ограничения  "+data.optString("issues"),14,muted,false);
             JSONObject tables=data.optJSONObject("tables");
             if(tables!=null)button(c,"Полнота данных",false,()->{

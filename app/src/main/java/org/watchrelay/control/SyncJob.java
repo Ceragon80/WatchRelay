@@ -68,6 +68,8 @@ public final class SyncJob extends JobService {
             File archive=new File(c.getNoBackupFilesDir(),"reports");
             String phase="Создание временной папки";
             String detail="";
+            boolean automatic=done!=null;
+            String mode=automatic?"Авто":"Вручную";
             String result="Сбой";
             boolean success=false,late=false;
             try{
@@ -83,7 +85,8 @@ public final class SyncJob extends JobService {
                 p.edit().putString("state","Проверка данных…").apply();
                 if(!Python.isStarted())Python.start(new AndroidPlatform(c));
                 String json=Python.getInstance().getModule("engine").callAttr("generate",dir.getAbsolutePath(),
-                        p.getString("first","W4"),p.getInt("days",14),phone).toString();
+                        p.getString("first","Fit5"),p.getInt("days",14),phone,
+                        automatic?"scheduled":"manual",p.getInt("interval",0),p.getLong("autoSent",0)).toString();
                 JSONObject obj=new JSONObject(json);
                 late=System.currentTimeMillis()/1000-latest(obj)>p.getInt("age",30)*60L;
                 phase="Сохранение отчёта";
@@ -92,7 +95,7 @@ public final class SyncJob extends JobService {
                 if(archive.exists()&&!archive.renameTo(old))throw new IOException();
                 if(!new File(dir,"out").renameTo(archive)){old.renameTo(archive);throw new IOException();}
                 wipe(old);wipe(dir);
-                p.edit().putString("report",json).apply();
+                p.edit().putString("report",json).putString("reserve",obj.optString("reserve")).apply();
                 result="Локальный отчёт готов";
                 if(p.getBoolean("cloud",false)){
                     phase="Отчёт на телефоне. Диск не подтверждён, проверьте сеть и вход";
@@ -100,7 +103,10 @@ public final class SyncJob extends JobService {
                     try{new Cloud(c).send(archive);}
                     catch(Exception failure){throw new Cloud.Failure(Cloud.explain(failure));}
                     result="Файлы на Диске проверены";
-                    p.edit().putLong("sent",System.currentTimeMillis()/1000).putString("driveStatus","Диск подключён · файлы проверены").apply();
+                    long confirmed=System.currentTimeMillis()/1000;
+                    SharedPreferences.Editor delivery=p.edit().putLong("sent",confirmed).putString("driveStatus","Диск подключён · файлы проверены");
+                    if(automatic)delivery.putLong("autoSent",confirmed);
+                    delivery.apply();
                 }
                 success=true;
                 if(late)result+=" · данные часов устарели";
@@ -123,6 +129,7 @@ public final class SyncJob extends JobService {
                 wipe(dir);
                 alert(c,!success||late?result:null);
                 if(!detail.isEmpty())result+=" · "+detail;
+                result=mode+" · "+result;
                 String log=at(System.currentTimeMillis()/1000)+"  "+result+"\n"+p.getString("log","");
                 busy=false;
                 p.edit().putString("log",log.substring(0,Math.min(2400,log.length()))).putString("state",result).apply();

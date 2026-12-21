@@ -69,7 +69,9 @@ public class SmokeTest {
             assertNotNull(SyncJob.prefs(c).getString("log","No log"),data);
             JSONObject r=new JSONObject(data);
             assertEquals(65,r.getJSONObject("Fit5").getJSONArray("HEART_RATE").getInt(0));
-            assertEquals(5,r.getJSONObject("steps").getInt("W4"));
+            assertEquals(9,r.getJSONObject("steps").getInt("Fit5"));
+            assertEquals("manual",r.getString("trigger"));
+            assertFalse(r.getJSONObject("steps").has("W4"));
             assertTrue(new File(c.getNoBackupFilesDir(),"reports/GB_Health_Index.txt").isFile());
             assertTrue(SyncJob.schedule(c,15));
             assertTrue(SyncJob.schedule(c,0));

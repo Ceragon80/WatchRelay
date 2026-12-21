@@ -43,3 +43,18 @@ INSERT INTO BASE_ACTIVITY_SUMMARY VALUES(8,'private-title',{t*1000},'{{"active_c
             for f in (p/'out').glob('WR_*'):
                 self.assertNotIn('private-title',f.read_text())
                 self.assertNotIn('USER_ID',f.read_text())
+    def test_phone_only_fills_uncovered_minutes(self):
+        db=sqlite3.connect(':memory:')
+        db.row_factory=sqlite3.Row
+        db.executescript("""
+        CREATE TABLE device_info_table(row_id,manufacturer,model);
+        INSERT INTO device_info_table VALUES(1,'Xiaomi','Test');
+        CREATE TABLE steps_record_table(device_info_id,start_time,end_time,count,app_info_id);
+        INSERT INTO steps_record_table VALUES(1,0,180000,60,8);
+        """)
+        steps=e.select({0:{'Fit5':{8},'W4':{3}},1:{'W4':{0}}},['Fit5','W4'])
+        self.assertEqual(e.reserve(db,'Test','xiaomi',0,180,steps),('ready',1))
+        self.assertEqual(steps,{0:(8,'Fit5'),1:(0,'W4'),2:(20,'Phone')})
+        db.execute('INSERT INTO steps_record_table VALUES(1,0,60000,4,9)')
+        self.assertEqual(e.reserve(db,'Test','xiaomi',0,180,{}),('ambiguous',0))
+        db.close()
