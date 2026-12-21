@@ -10,6 +10,28 @@ import org.json.JSONObject;
 import static org.junit.Assert.*;
 
 public class SmokeTest {
+    @Test public void fetchAndWakeGuards()throws Exception{
+        assertTrue(WatchFetch.accepted("Starting service: Intent",0));
+        assertFalse(WatchFetch.accepted("Starting service: Intent\nError: denied",0));
+        assertFalse(WatchFetch.accepted("Starting service: Intent",21));
+        Context c=ApplicationProvider.getApplicationContext();
+        android.content.SharedPreferences p=SyncJob.prefs(c);
+        try{
+            p.edit().clear().putBoolean("cloud",true).putBoolean("chat",true).putBoolean("push",true).commit();
+            String topic="/topics/"+RelayApp.TOPIC;
+            assertTrue(WakeService.accept(c,topic,"check"));
+            assertFalse(WakeService.accept(c,topic,"upload"));
+            assertFalse(WakeService.accept(c,"other","check"));
+            p.edit().putBoolean("chat",false).commit();
+            assertFalse(WakeService.accept(c,topic,"check"));
+        }finally{p.edit().clear().commit();}
+    }
+    @Test public void wrongProjectIsRejected()throws Exception{
+        JSONObject root=new JSONObject("{project_info:{},client:[]}");
+        try{RelayApp.options(root,"org.watchrelay.control");fail();}
+        catch(java.io.IOException expected){}
+    }
+
     @Test public void retryRequiresNetworkAndCanBeDisabled(){
         Context c=ApplicationProvider.getApplicationContext();
         android.app.job.JobScheduler js=c.getSystemService(android.app.job.JobScheduler.class);

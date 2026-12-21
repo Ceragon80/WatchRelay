@@ -25,3 +25,7 @@ GitHub Actions android.yml для main и standalone. Нужны существ�
 ## Активные калории · бета 7
 
 WR_Minutes.txt содержит ACTIVE_KCAL в формате [ккал, источник]. Для Huawei берётся оценка CALORIES / 1000 из прямой записи активности SOURCE 11 после выбора одних часов на минуту. Ноль сохраняется, при пропуске нет поля. Телефон дополняет только шаги. В GB_Health_Index.txt поле active_kcal_msk по дате МСК содержит total, by_device, minutes, last_msk и last_device. Сумма за доступные минуты может отличаться от карточки тренировки active_kcal. Эти значения нельзя складывать. Отчёт обновится при следующем сборе.
+
+## Бета 8
+
+[Синхронизация Gadgetbridge и настройка сигнала Firebase](scripts/push/README.md)

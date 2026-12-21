@@ -345,7 +345,28 @@ def daily_energy(points):
         d['by_device']={k:v/1000 for k,v in d['by_device'].items()}
     return days
 
-def generate(folder,first,days,phone,trigger='manual',interval=0,previous_auto=0,request_id=''):
+def watch_marks(db):
+    result={}
+    for device,model in db.execute('SELECT _id,MODEL FROM DEVICE'):
+        if model not in MODELS:continue
+        row=db.execute('''SELECT MAX(CASE WHEN HEART_RATE BETWEEN 1 AND 254 THEN TIMESTAMP END),
+                         MAX(CASE WHEN STEPS BETWEEN 0 AND 65534 THEN TIMESTAMP END)
+                         FROM HUAWEI_ACTIVITY_SAMPLE WHERE DEVICE_ID=? AND SOURCE=11
+                         AND (OTHER_TIMESTAMP<=0 OR OTHER_TIMESTAMP>=TIMESTAMP) AND TIMESTAMP<=?''',
+                       (device,int(time.time()))).fetchone()
+        result[MODELS[model]]={k:v for k,v in zip(('pulse','steps'),row) if v and v>0}
+    return result
+
+def before_fetch(path):
+    with contextlib.closing(connect(Path(path))) as db:
+        return pack(watch_marks(db))
+
+def fetch_status(before,after,state):
+    changed=[device+'.'+key for device,values in after.items() for key,value in values.items()
+             if state=='requested' and value>before.get(device,{}).get(key,0)]
+    return dict(state=state,advanced=changed,latest_msk={d:{k:stamp(v) for k,v in vals.items()} for d,vals in after.items()})
+
+def generate(folder,first,days,phone,trigger='manual',interval=0,previous_auto=0,request_id='',fetch='off',before='{}'):
     global DB
     base=Path(folder)
     out=base/'out'
@@ -359,6 +380,7 @@ def generate(folder,first,days,phone,trigger='manual',interval=0,previous_auto=0
         m['priority']=order+(['Phone'] if phone else [])
         picked,state,count=minutes(DB,base/'hc' if phone else None,start,now,devs,order,m['issues'])
         m['sync']={'trigger':trigger,'interval_min':interval,'previous_auto_drive_msk':stamp(previous_auto) if previous_auto else None}
+        m['sync']['watch_fetch']=fetch_status(json.loads(before),watch_marks(DB),fetch)
         if request_id:m['sync']['request_id']=request_id
         m['phone_steps']={'status':state,'minutes_used':count}
         label={'off':'Резерв телефона выключен','empty':'Нет шагов этой модели телефона за период',
@@ -385,7 +407,7 @@ def generate(folder,first,days,phone,trigger='manual',interval=0,previous_auto=0
             f.write(pack(dict(time=stamp(i*60),**{k:v[i] for k,v in picked.items() if i in v}))+'\n')
     m['files']={f.name:hashlib.md5(f.read_bytes()).hexdigest() for f in out.iterdir()}
     write(out/INDEX,'WatchRelay | МСК. В WR_Minutes.txt для каждого показателя [значение, источник]. ACTIVE_KCAL — оценка активных ккал по минутам (CALORIES / 1000). Итог active_kcal_msk. Не прибавлять к нему калории тренировок. Шаги Phone — оценка. Не складывать с исходными рядами. Для тренировок учитывать status=use, active_kcal. Проверять issues.\n'+pack(m)+'\n')
-    result={'at':now,'reserve':label,'trigger':trigger,'issues':list(m['issues']),'files':len(m['files'])+1,
+    result={'at':now,'watch_fetch':m['sync']['watch_fetch'],'reserve':label,'trigger':trigger,'issues':list(m['issues']),'files':len(m['files'])+1,
             'energy':m['active_kcal_msk'].get(stamp(now)[:10]),
             'steps':m['steps_msk'].get(stamp(now)[:10],{}),'workouts':len(workouts),
             'tables':{k:v['rows'] for k,v in m['tables'].items() if v['rows']},

@@ -8,6 +8,7 @@ build/
 *.db*
 *.txt
 *.json
+!scripts/push/appsscript.json
 local.properties
 __pycache__/
 *.p12

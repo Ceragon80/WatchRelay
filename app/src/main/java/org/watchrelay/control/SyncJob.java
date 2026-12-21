@@ -106,6 +106,25 @@ public final class SyncJob extends JobService {
                 File gb=new File(dir,"gb");
                 phase=uri.isEmpty()?"Копирование Gadgetbridge через ROOT":"Чтение выбранного файла SQLite";
                 if(uri.isEmpty())detail=Snapshot.root(Snapshot.GB,gb);else Snapshot.local(c,uri,gb);
+                String fetch=uri.isEmpty()?"off":"file",baseline="{}";
+                if(uri.isEmpty()&&(chat||!automatic)&&p.getBoolean("watchFetch",true)){
+                    phase="Проверка меток до синхронизации";
+                    if(!Python.isStarted())Python.start(new AndroidPlatform(c));
+                    baseline=Python.getInstance().getModule("engine").callAttr("before_fetch",gb.getAbsolutePath()).toString();
+                    if(chat&&!attempt.allowed(c))throw new CancellationException();
+                    p.edit().putString("state","Запрос к Gadgetbridge…").apply();
+                    fetch=WatchFetch.request(detail.startsWith("su -M"));
+                    if(fetch.equals("requested")){
+                        p.edit().putString("state","Ждём данные часов · до 20 секунд…").apply();
+                        for(int i=0;i<20;i++){
+                            if(chat&&!attempt.allowed(c))throw new CancellationException();
+                            Thread.sleep(1000);
+                        }
+                        phase="Повторное чтение Gadgetbridge";
+                        wipe(dir);Files.createDirectories(dir.toPath());
+                        detail=Snapshot.root(Snapshot.GB,gb);
+                    }
+                }
                 boolean phone=p.getBoolean("phone",false)&&uri.isEmpty();
                 if(phone)try{Snapshot.root(Snapshot.HC,new File(dir,"hc"));}
                 catch(Exception ignored){wipe(new File(dir,"hc"));}
@@ -114,8 +133,9 @@ public final class SyncJob extends JobService {
                 if(!Python.isStarted())Python.start(new AndroidPlatform(c));
                 String json=Python.getInstance().getModule("engine").callAttr("generate",dir.getAbsolutePath(),
                         p.getString("first","Fit5"),p.getInt("days",14),phone,
-                        chat?"chat_request":retry?"network_retry":automatic?"scheduled":"manual",p.getInt("interval",0),p.getLong("autoSent",0),attempt.request).toString();
+                        chat?"chat_request":retry?"network_retry":automatic?"scheduled":"manual",p.getInt("interval",0),p.getLong("autoSent",0),attempt.request,fetch,baseline).toString();
                 JSONObject obj=new JSONObject(json);
+                if(chat||!automatic)detail+=" · "+WatchFetch.describe(obj.getJSONObject("watch_fetch"));
                 late=System.currentTimeMillis()/1000-latest(obj)>p.getInt("age",30)*60L;
                 phase="Сохранение отчёта";
                 File old=new File(c.getNoBackupFilesDir(),"old");

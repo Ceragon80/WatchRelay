@@ -88,3 +88,20 @@ INSERT INTO BASE_ACTIVITY_SUMMARY VALUES(8,'private-title',{t*1000},'{{"active_c
         db.execute('INSERT INTO steps_record_table VALUES(1,0,60000,4,9)')
         self.assertEqual(e.reserve(db,'Test','xiaomi',0,180,{}),('ambiguous',0))
         db.close()
+
+    def test_watch_marks(self):
+        db=sqlite3.connect(':memory:')
+        db.executescript("""
+        CREATE TABLE DEVICE(_id, MODEL);
+        INSERT INTO DEVICE VALUES (1,'Medes-L19L'),(2,'Niki-B29W');
+        CREATE TABLE HUAWEI_ACTIVITY_SAMPLE(DEVICE_ID,TIMESTAMP,OTHER_TIMESTAMP,SOURCE,HEART_RATE,STEPS);
+        INSERT INTO HUAWEI_ACTIVITY_SAMPLE VALUES (2,100,160,11,80,0),(2,200,260,11,255,1),
+          (2,300,240,11,99,3),(1,100,160,13,70,2);
+        """)
+        before=e.watch_marks(db)
+        self.assertEqual(before,{'Fit5':{'pulse':100,'steps':200},'W4':{}})
+        self.assertFalse(e.fetch_status(before,before,'requested')['advanced'])
+        db.execute('INSERT INTO HUAWEI_ACTIVITY_SAMPLE VALUES(2,400,460,11,87,-1)')
+        self.assertEqual(e.fetch_status(before,e.watch_marks(db),'requested')['advanced'],['Fit5.pulse'])
+        self.assertFalse(e.fetch_status(before,e.watch_marks(db),'rejected')['advanced'])
+        db.close()

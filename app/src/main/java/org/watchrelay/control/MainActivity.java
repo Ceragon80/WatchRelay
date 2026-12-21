@@ -111,7 +111,7 @@ public class MainActivity extends Activity {
         boolean busy=SyncJob.busy,cloud=p.getBoolean("cloud",false),file=!p.getString("uri","").isEmpty();
         long now=System.currentTimeMillis()/1000;
         label(root,"WatchRelay",29,ink,true);
-        label(root,"1.0  /  БЕТА 7     •     Время МСК",13,muted,false).setPadding(0,0,0,dp(16));
+        label(root,"1.0  /  БЕТА 8     •     Время МСК",13,muted,false).setPadding(0,0,0,dp(16));
         LinearLayout c=card(ink);
         String pick=null;
         for(String d:devices){
@@ -137,8 +137,23 @@ public class MainActivity extends Activity {
         if(chat){
             label(c,"Проверка команд при открытом приложении каждые 15 с, в фоне примерно раз в 15 мин. Android может задерживать проверку.",14,muted,false);
             label(c,"Проверка  "+at(p.getLong("chatCheck",0))+"  ·  Ответ  "+at(p.getLong("chatSent",0)),14,ink,false);
+            label(c,p.getString("pushStatus","Firebase · не подключён"),14,ink,false);
+            if(p.contains("fcProject")){
+                label(c,"Проект "+p.getString("fcProject","")+" · номер "+p.getString("fcSender","")+"\nПоследний сигнал  "+at(p.getLong("pushAt",0)),14,muted,false);
+                boolean push=p.getBoolean("push",false);
+                button(c,push?"Выключить Firebase":"Включить Firebase",false,()->{
+                    p.edit().putBoolean("push",!push).apply();RelayApp.start(getApplicationContext());
+                });
+                button(c,"Копировать настройки отправителя",false,()->{
+                    String cfg="const PROJECT = '"+p.getString("fcProject","")+"'\nconst FILE_ID = '"+p.getString("chatFile","")+"'";
+                    getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("WatchRelay",cfg));
+                    toast("Замените первые две строки в Code.gs");
+                });
+            }else button(c,"Подключить Firebase",false,()->confirm(
+                "Выберите google-services.json для WatchRelay. Firebase получит идентификатор установки. Передаётся только сигнал проверки команды. Потребуется настройка отправителя.",
+                ()->startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE),4)));
             button(c,"Скопировать инструкцию для чата",false,()->{
-                String prompt="Когда я прошу обновить данные часов, используй Google Диск. Сгенерируй новый ID из 32 строчных шестнадцатеричных символов. Переименуй только мой служебный файл с ID "+p.getString("chatFile","")+" в WR_Request_<ID>.txt, подставив новый ID без скобок. Не создавай второй файл. Проверь GB_Health_Index.txt в папке "+p.getString("chatFolder","")+". Запрос выполнен, только если sync.trigger равен chat_request и sync.request_id совпадает с новым ID. Если ответа пока нет, скажи, что ожидается обновление, сохрани ID и при повторной проверке используй его же. Укажи время отчёта, последнего измерения и источник. Для показателей используй WR_Minutes.txt. ACTIVE_KCAL — оценка активных ккал за минуту. Итог за день бери из active_kcal_msk за нужную дату, укажи охват minutes и источники by_device. Пропуски не считай нулями. Калории тренировки к дневной оценке не прибавляй. Для тренировок WR_Workouts.txt. Приоритет Fit 5 Pro, Watch 4 Pro, телефон только для пропусков шагов. Не складывай дубли.";
+                String prompt="Когда я прошу обновить данные часов, используй Google Диск. Сгенерируй новый ID из 32 строчных шестнадцатеричных символов. Переименуй только мой служебный файл с ID "+p.getString("chatFile","")+" в WR_Request_<ID>.txt, подставив новый ID без скобок. Не создавай второй файл. Проверь GB_Health_Index.txt в папке "+p.getString("chatFolder","")+". Запрос выполнен, только если sync.trigger равен chat_request и sync.request_id совпадает с новым ID. Если ответа пока нет, скажи, что ожидается обновление, сохрани ID и при повторной проверке используй его же. Проверь sync.watch_fetch.advanced. Пустой список не подтверждает свежих замеров. Укажи время отчёта, последнего измерения и источник. Для показателей используй WR_Minutes.txt. ACTIVE_KCAL — оценка активных ккал за минуту. Итог за день бери из active_kcal_msk за нужную дату, укажи охват minutes и источники by_device. Пропуски не считай нулями. Калории тренировки к дневной оценке не прибавляй. Для тренировок WR_Workouts.txt. Приоритет Fit 5 Pro, Watch 4 Pro, телефон только для пропусков шагов. Не складывай дубли.";
                 getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("WatchRelay",prompt));
                 toast("Инструкция скопирована");
             });
@@ -162,7 +177,7 @@ public class MainActivity extends Activity {
                 SyncJob.submit(this,null);
             }));
         button(root,"Скопировать диагностику",false,()->{
-            String msg="WatchRelay beta 7 · Android "+Build.VERSION.SDK_INT+" · "+(file?"SQLite":"ROOT")+" · "+
+            String msg="WatchRelay beta 8 · Android "+Build.VERSION.SDK_INT+" · "+(file?"SQLite":"ROOT")+" · "+
                     (SyncJob.busy?p.getString("state",""):p.getString("log","Нет событий").split("\n")[0]);
             getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("WatchRelay",msg+" · "+p.getString("driveStatus","")+" · "+priorities+" · запросы чата "+chat+" · расписание "+(scheduled?p.getInt("interval",0):0)+" мин · авто на Диске "+at(p.getLong("autoSent",0))+" · "+p.getString("reserve","")));
             toast("Скопировано без показателей здоровья");
@@ -220,6 +235,11 @@ public class MainActivity extends Activity {
             label(c,"Изменения применятся при следующей обработке. Приоритет по минутам. Телефон заполняет пропуски шагов.",14,muted,false);
             button(c,"Сначала  ·  "+name(first),false,()->choice("Приоритет",new String[]{name("W4"),name("Fit5")},i->p.edit().putString("first",i==0?"W4":"Fit5").apply()));
             number(c,"Период отчёта, дней","days",14,1,3,7,14);
+            if(!file){
+                boolean fetch=p.getBoolean("watchFetch",true);
+                button(c,"Запрос к Gadgetbridge · "+(fetch?"вкл":"выкл"),false,()->p.edit().putBoolean("watchFetch",!fetch).apply());
+                label(c,"При ручном обновлении и запросе чата запрашиваем синхронизацию подключённых устройств через ROOT и через 20 с проверяем метки пульса и шагов.",14,muted,false);
+            }
             number(c,"Порог задержки, мин","age",30,5,15,30,60,120);
             number(c,"Автосбор, мин","interval",0,0,15,30,60,180);
             boolean pending=getSystemService(android.app.job.JobScheduler.class).getPendingJob(SyncJob.ID)!=null;
@@ -288,7 +308,10 @@ public class MainActivity extends Activity {
         if(request==2){driveResult(code,data);return;}
         if(code!=RESULT_OK||data==null)return;
         try{
-            if(request==1){
+            if(request==4){
+                android.net.Uri uri=data.getData();
+                SyncJob.queue.execute(()->RelayApp.configure(getApplicationContext(),uri));
+            }else if(request==1){
                 getContentResolver().takePersistableUriPermission(data.getData(),Intent.FLAG_GRANT_READ_URI_PERMISSION);
                 p.edit().putString("uri",data.getData().toString()).apply();
             }
