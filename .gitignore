@@ -10,3 +10,7 @@ build/
 *.json
 local.properties
 __pycache__/
+*.p12
+*.key
+*.pem
+password

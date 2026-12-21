@@ -24,8 +24,21 @@ jobs:
         run: python3 -m unittest discover -s tests -v
       - name: Build unsigned release
         run: gradle --no-daemon :app:assembleRelease
-      - name: Sign and verify APK
+      - name: Check signing configuration
+        id: config
         env:
+          PIN: ${{ vars.WATCHRELAY_CERT_SHA256 }}
+        run: |
+          if [[ -z "$PIN" && "$GITHUB_EVENT_NAME" == push ]]; then
+            echo "::warning::Signing not configured. Build check only. No APK published."
+          else
+            [[ "$PIN" =~ ^[a-f0-9]{64}$ ]] || exit 1
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Sign and verify APK
+        if: steps.config.outputs.ready == 'true'
+        env:
+          PIN: ${{ vars.WATCHRELAY_CERT_SHA256 }}
           SIGN_STORE: ${{ secrets.SIGN_STORE }}
           SIGN_PASSWORD: ${{ secrets.SIGN_PASSWORD }}
           SIGN_ALIAS: ${{ secrets.SIGN_ALIAS }}
@@ -33,21 +46,19 @@ jobs:
           set -euo pipefail
           KS="$RUNNER_TEMP/relay.jks"
           trap 'rm -f "$KS"' EXIT
-          if [[ -z "$SIGN_STORE" && -z "$SIGN_PASSWORD" && -z "$SIGN_ALIAS" ]]; then
-            echo "::warning::Temporary signing key. Next build will require reinstall."
-            export SIGN_PASSWORD="$(openssl rand -hex 24)"
-            SIGN_ALIAS=preview
-            keytool -genkeypair -alias preview -keystore "$KS" -storepass:env SIGN_PASSWORD -keypass:env SIGN_PASSWORD -keyalg RSA -keysize 3072 -validity 3650 -dname 'CN=WatchRelay Preview'
-          else
-            test -n "$SIGN_STORE" && test -n "$SIGN_ALIAS" && test -n "$SIGN_PASSWORD" || exit 1
-            printf '%s' "$SIGN_STORE" | base64 --decode > "$KS"
-          fi
+          umask 077
+          test -n "$SIGN_STORE" && test -n "$SIGN_ALIAS" && test -n "$SIGN_PASSWORD" || exit 1
+          printf '%s' "$SIGN_STORE" | base64 --decode > "$KS"
+          actual=$(keytool -exportcert -alias "$SIGN_ALIAS" -keystore "$KS" -storepass:env SIGN_PASSWORD | sha256sum | cut -d' ' -f1)
+          [[ "$actual" == "$PIN" ]] || { echo "::error::Signing certificate changed"; exit 1; }
           SIGNER="$ANDROID_HOME/build-tools/35.0.0/apksigner"
           if ! test -x "$SIGNER"; then SIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1); fi
           "$SIGNER" sign --ks "$KS" --ks-key-alias "$SIGN_ALIAS" --ks-pass env:SIGN_PASSWORD --key-pass env:SIGN_PASSWORD --out WatchRelay.apk app/build/outputs/apk/release/app-release-unsigned.apk
-          "$SIGNER" verify --verbose --print-certs WatchRelay.apk
+          "$SIGNER" verify --verbose --print-certs WatchRelay.apk | tee "$RUNNER_TEMP/verify.log"
+          grep -Fx "Signer #1 certificate SHA-256 digest: $PIN" "$RUNNER_TEMP/verify.log"
           sha256sum WatchRelay.apk > WatchRelay.sha256
       - uses: actions/upload-artifact@v4
+        if: steps.config.outputs.ready == 'true'
         with:
           name: WatchRelay-Android
           if-no-files-found: error
