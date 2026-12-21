@@ -64,7 +64,7 @@ public class MainActivity extends Activity {
         root.setPadding(dp(16),dp(18),dp(16),dp(28));scroll.addView(root);setContentView(scroll);
     }
     protected void onResume(){super.onResume();p.registerOnSharedPreferenceChangeListener(listener);tick.run();}
-    protected void onPause(){p.unregisterOnSharedPreferenceChangeListener(listener);timer.removeCallbacks(tick);super.onPause();}
+    protected void onPause(){if(screenshots)setScreens(false);p.unregisterOnSharedPreferenceChangeListener(listener);timer.removeCallbacks(tick);super.onPause();}
     void toast(String msg){Toast.makeText(this,msg,Toast.LENGTH_LONG).show();}
     void confirm(String msg,Runnable action){
         new AlertDialog.Builder(this).setMessage(msg).setNegativeButton("Отмена",null)
@@ -87,6 +87,13 @@ public class MainActivity extends Activity {
         JSONArray a=dev==null?null:dev.optJSONArray(key);
         return a==null?"—":a.optString(0)+unit+"  ·  "+at(a.optLong(1));
     }
+    boolean screenshots;
+    void setScreens(boolean allow){
+        screenshots=allow;
+        if(allow)getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        else getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        draw();
+    }
     void draw(){
         int y=scroll.getScrollY();root.removeAllViews();
         JSONObject data;
@@ -96,7 +103,7 @@ public class MainActivity extends Activity {
         boolean busy=SyncJob.busy,cloud=p.getBoolean("cloud",false),file=!p.getString("uri","").isEmpty();
         long now=System.currentTimeMillis()/1000;
         label(root,"WatchRelay",29,ink,true);
-        label(root,"1.0  /  БЕТА     •     Время МСК",13,muted,false).setPadding(0,0,0,dp(16));
+        label(root,"1.0  /  БЕТА 2     •     Время МСК",13,muted,false).setPadding(0,0,0,dp(16));
         LinearLayout c=card(ink);
         String pick=null;
         for(String d:devices){
@@ -109,6 +116,16 @@ public class MainActivity extends Activity {
         label(c,"Отчёт  "+at(data.optLong("at"))+"\nДиск  "+at(p.getLong("sent",0)),14,0xffc7e9e3,false);
         label(c,busy?p.getString("state","Обработка…"):p.getString("log","Выберите источник и запустите проверку").split("\n")[0],14,Color.WHITE,false);
         if(!busy)button(c,cloud?"Обновить и отправить на Диск":"Обновить на телефоне",true,()->SyncJob.submit(this,null));
+        button(root,"Скопировать диагностику",false,()->{
+            String msg="WatchRelay beta 2 · Android "+Build.VERSION.SDK_INT+" · "+(file?"SQLite":"ROOT")+" · "+
+                    (SyncJob.busy?p.getString("state",""):p.getString("log","Нет событий").split("\n")[0]);
+            getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("WatchRelay",msg));
+            toast("Скопировано без показателей здоровья");
+        });
+        button(root,screenshots?"Запретить снимки экрана":"Разрешить скриншот до выхода",false,()->{
+            if(screenshots)setScreens(false);
+            else confirm("На снимке могут быть личные показатели. Защита вернётся при сворачивании приложения.",()->setScreens(true));
+        });
         for(String d:devices){
             JSONObject dev=data.optJSONObject(d);
             c=card(Color.WHITE);label(c,name(d),19,ink,true);

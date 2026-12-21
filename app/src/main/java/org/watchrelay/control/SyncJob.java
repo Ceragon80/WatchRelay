@@ -66,14 +66,16 @@ public final class SyncJob extends JobService {
         queue.execute(()->{
             File dir=new File(c.getNoBackupFilesDir(),"tmp");
             File archive=new File(c.getNoBackupFilesDir(),"reports");
-            String phase="Чтение базы. Проверьте ROOT, место и источник";
+            String phase="Создание временной папки";
+            String detail="";
             String result="Сбой";
             boolean success=false,late=false;
             try{
                 wipe(dir);Files.createDirectories(dir.toPath());
                 String uri=p.getString("uri","");
                 File gb=new File(dir,"gb");
-                if(uri.isEmpty())Snapshot.root(Snapshot.GB,gb);else Snapshot.local(c,uri,gb);
+                phase=uri.isEmpty()?"Копирование Gadgetbridge через ROOT":"Чтение выбранного файла SQLite";
+                if(uri.isEmpty())detail=Snapshot.root(Snapshot.GB,gb);else Snapshot.local(c,uri,gb);
                 boolean phone=p.getBoolean("phone",false)&&uri.isEmpty();
                 if(phone)try{Snapshot.root(Snapshot.HC,new File(dir,"hc"));}
                 catch(Exception ignored){wipe(new File(dir,"hc"));}
@@ -103,11 +105,22 @@ public final class SyncJob extends JobService {
                 if(late)result+=" · данные часов устарели";
                 if(obj.getJSONArray("issues").length()>0)result+=" · есть ограничения";
             }catch(Exception|LinkageError ex){
-                result=phase+" ("+ex.getClass().getSimpleName()+")";
+                result=ex instanceof Snapshot.Problem ? ex.getMessage() : phase+" ("+ex.getClass().getSimpleName()+")";
+                if(ex instanceof IOException && !(ex instanceof Snapshot.Problem)){
+                    String why=String.valueOf(ex.getMessage());
+                    for(String code:new String[]{"ENOSPC","EACCES","EPERM","ENOENT","EPIPE","EROFS","EIO"})
+                        if(why.contains(code))result+=" · "+code;
+                }
+                if(ex instanceof PyException){
+                    String why=String.valueOf(ex.getMessage());
+                    for(String code:new String[]{"database is locked","unable to open database file","database disk image is malformed","no such table","no such column","no such function","Нет данных активности","Неоднозначные модели часов","MemoryError"})
+                        if(why.contains(code))result+=" · "+code;
+                }
                 if(ex instanceof IOException && String.valueOf(ex.getMessage()).matches("HTTP [0-9]{3}"))result+=" "+ex.getMessage();
             }finally{
                 wipe(dir);
                 alert(c,!success||late?result:null);
+                if(!detail.isEmpty())result+=" · "+detail;
                 String log=at(System.currentTimeMillis()/1000)+"  "+result+"\n"+p.getString("log","");
                 busy=false;
                 p.edit().putString("log",log.substring(0,Math.min(2400,log.length()))).putString("state",result).apply();

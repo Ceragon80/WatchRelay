@@ -10,6 +10,29 @@ import org.json.JSONObject;
 import static org.junit.Assert.*;
 
 public class SmokeTest {
+    @Test public void shellSnapshotAndJournal() throws Exception {
+        Context c=ApplicationProvider.getApplicationContext();
+        File dbFile=new File(c.getFilesDir(),"fixture.db");
+        File target=new File(c.getFilesDir(),"copy.db");
+        try(SQLiteDatabase db=SQLiteDatabase.openOrCreateDatabase(dbFile,(SQLiteDatabase.CursorFactory)null)){
+            db.execSQL("CREATE TABLE a(x INTEGER)");
+        }
+        File journal=new File(dbFile+"-journal");
+        java.nio.file.Files.write(journal.toPath(),new byte[128]);
+        String cmd=Snapshot.reader(dbFile.toString());
+        Snapshot.receive(new ProcessBuilder("/system/bin/sh","-c",cmd),target);
+        assertArrayEquals(java.nio.file.Files.readAllBytes(dbFile.toPath()),java.nio.file.Files.readAllBytes(target.toPath()));
+        java.nio.file.Files.write(journal.toPath(),new byte[]{1,2,3,4,5,6,7,8});
+        try{Snapshot.receive(new ProcessBuilder("/system/bin/sh","-c",cmd),target);fail("Active journal accepted");}
+        catch(Snapshot.Problem ex){assertEquals("JOURNAL",ex.code);}
+        journal.delete();
+        try(SQLiteDatabase db=SQLiteDatabase.openOrCreateDatabase(dbFile,(SQLiteDatabase.CursorFactory)null)){
+            assertTrue(db.enableWriteAheadLogging());
+            db.execSQL("INSERT INTO a VALUES (10)");
+            Snapshot.receive(new ProcessBuilder("/system/bin/sh","-c",cmd),target);
+            assertTrue(new File(target+"-wal").length()>0);
+        }
+    }
     @Test public void opensAndProcessesFixture() throws Exception {
         Context c=ApplicationProvider.getApplicationContext();
         File file=new File(c.getFilesDir(),"synthetic.sqlite");
