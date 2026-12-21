@@ -10,6 +10,34 @@ import org.json.JSONObject;
 import static org.junit.Assert.*;
 
 public class SmokeTest {
+    @Test public void retryRequiresNetworkAndCanBeDisabled(){
+        Context c=ApplicationProvider.getApplicationContext();
+        android.app.job.JobScheduler js=c.getSystemService(android.app.job.JobScheduler.class);
+        SyncJob.prefs(c).edit().clear().putBoolean("cloud",true).putInt("interval",15).commit();
+        try{
+            Recovery.request(c,60000);
+            android.app.job.JobInfo info=js.getPendingJob(Recovery.ID);
+            assertNotNull(info);
+            assertTrue(info.isPersisted());
+            assertFalse(info.isPeriodic());
+            assertEquals(android.app.job.JobInfo.NETWORK_TYPE_ANY,info.getNetworkType());
+            assertTrue(Recovery.pending(c));
+            assertTrue(SyncJob.schedule(c,0));
+            assertFalse(Recovery.pending(c));
+            assertNull(js.getPendingJob(Recovery.ID));
+            assertFalse(SyncJob.submit(c,null,new SyncJob.Attempt(true)));
+        }finally{
+            SyncJob.prefs(c).edit().clear().commit();
+            Recovery.configure(c);
+        }
+    }
+    @Test public void retryOnlyForTransientFailures(){
+        assertTrue(Cloud.transientError(new java.net.SocketTimeoutException()));
+        assertTrue(Cloud.transientError(Cloud.serverError(503,null)));
+        assertTrue(Cloud.transientError(Cloud.serverError(429,null)));
+        assertFalse(Cloud.transientError(Cloud.serverError(401,null)));
+        assertFalse(Cloud.transientError(Cloud.serverError(403,null)));
+    }
     @Test public void driveCancellationIsVisible(){
         Context c=ApplicationProvider.getApplicationContext();
         SyncJob.prefs(c).edit().clear().commit();

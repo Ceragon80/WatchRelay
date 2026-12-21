@@ -19,7 +19,17 @@ final class Cloud {
         return Identity.getAuthorizationClient(c).authorize(r);
     }
     static final class Failure extends IOException {
-        Failure(String message){super(message);}
+        final boolean retry;
+        Failure(String message){this(message,false);}
+        Failure(String message,boolean retry){super(message);this.retry=retry;}
+    }
+    static boolean transientError(Throwable e){
+        if(e instanceof java.util.concurrent.ExecutionException && e.getCause()!=null)e=e.getCause();
+        if(e instanceof Failure)return ((Failure)e).retry;
+        if(e instanceof com.google.android.gms.common.api.ApiException)
+            return ((com.google.android.gms.common.api.ApiException)e).getStatusCode()==7;
+        return e instanceof java.util.concurrent.TimeoutException ||
+            (e instanceof IOException && !"duplicates".equals(e.getMessage()));
     }
     static String explain(Throwable ex){
         if(ex instanceof java.util.concurrent.ExecutionException && ex.getCause()!=null)ex=ex.getCause();
@@ -56,7 +66,7 @@ final class Cloud {
         else if(reason.equals("SERVICE_DISABLED")||reason.equals("accessNotConfigured"))hint=" · Включите Google Drive API в проекте OAuth";
         else if(reason.equals("storageQuotaExceeded"))hint=" · Недостаточно места на Диске";
         else if(status==403)hint=" · Проверьте права доступа и квоты Drive API";
-        return new Failure("Drive HTTP "+status+(reason.isEmpty()?"":" · "+reason)+hint);
+        return new Failure("Drive HTTP "+status+(reason.isEmpty()?"":" · "+reason)+hint,status==408||status==429||status>=500||reason.equals("rateLimitExceeded")||reason.equals("userRateLimitExceeded"));
     }
     final String token;
     Cloud(String token){this.token=token;}
@@ -69,6 +79,7 @@ final class Cloud {
         if(r.hasResolution()||token==null||token.isEmpty())throw new Failure("Подключите Google Диск заново");
     }
     JSONObject request(String path,String type,byte[] data)throws Exception{
+        check.run();
         HttpURLConnection conn=(HttpURLConnection)new URL("https://www.googleapis.com/"+path).openConnection();
         try{
             conn.setInstanceFollowRedirects(false);
@@ -116,7 +127,9 @@ final class Cloud {
         JSONObject uploaded=request("upload/drive/v3/files/"+item.getString("id")+"?uploadType=media&fields=md5Checksum","text/plain",data);
         if(!hash.toString().equals(uploaded.getString("md5Checksum")))throw new IOException("checksum");
     }
-    void send(File dir)throws Exception{
+    private Runnable check=()->{};
+    void send(File dir,Runnable guard)throws Exception{
+        check=guard;
         String name="WatchRelay-GB",mime="application/vnd.google-apps.folder";
         JSONObject f=find("name='"+name+"' and mimeType='"+mime+"' and 'root' in parents").optJSONObject(name);
         if(f==null)f=request("drive/v3/files?fields=id","application/json",bytes(new JSONObject().put("name",name).put("mimeType",mime).toString()));

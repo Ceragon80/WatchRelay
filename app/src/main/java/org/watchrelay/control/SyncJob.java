@@ -16,14 +16,14 @@ import org.json.*;
 public final class SyncJob extends JobService {
     static final ExecutorService queue=Executors.newSingleThreadExecutor();
     static final int ID=41401;
-    static volatile boolean busy;
+    static volatile boolean busy, recovering;
     static SharedPreferences prefs(Context c){return c.getSharedPreferences("standalone",0);}
     static boolean schedule(Context c,int minutes){
         JobScheduler js=c.getSystemService(JobScheduler.class);
         if(minutes==0)js.cancel(ID);
         else if(js.schedule(new JobInfo.Builder(ID,new ComponentName(c,SyncJob.class))
                 .setPeriodic(minutes*60000L).setPersisted(true).build())!=JobScheduler.RESULT_SUCCESS)return false;
-        prefs(c).edit().putInt("interval",minutes).apply();return true;
+        prefs(c).edit().putInt("interval",minutes).apply();Recovery.configure(c);return true;
     }
     static String at(long ts){
         if(ts<=0)return "нет данных";
@@ -57,8 +57,21 @@ public final class SyncJob extends JobService {
             for(String k:new String[]{"HEART_RATE","STEPS"})t=Math.max(t,time(r.optJSONObject(d),k));
         return t;
     }
-    static synchronized boolean submit(Context context,Runnable done){
+    static boolean submit(Context context,Runnable done){
+        return submit(context,done,null);
+    }
+    static class Attempt {
+        final boolean retry;
+        volatile boolean stopped;
+        Attempt(boolean retry){this.retry=retry;}
+    }
+    static synchronized boolean submit(Context context,Runnable done,Attempt task){
         if(busy)return false;
+        final boolean retry=task!=null&&task.retry;
+        final boolean automatic=task!=null;
+        Recovery.configure(context);
+        if(retry&&!Recovery.pending(context))return false;
+        final long epoch=Recovery.losses;
         busy=true;
         Context c=context.getApplicationContext();
         SharedPreferences p=prefs(c);
@@ -68,8 +81,8 @@ public final class SyncJob extends JobService {
             File archive=new File(c.getNoBackupFilesDir(),"reports");
             String phase="Создание временной папки";
             String detail="";
-            boolean automatic=done!=null;
-            String mode=automatic?"Авто":"Вручную";
+
+            String mode=retry?"Повтор после сбоя":automatic?"Авто":"Вручную";
             String result="Сбой";
             boolean success=false,late=false;
             try{
@@ -86,7 +99,7 @@ public final class SyncJob extends JobService {
                 if(!Python.isStarted())Python.start(new AndroidPlatform(c));
                 String json=Python.getInstance().getModule("engine").callAttr("generate",dir.getAbsolutePath(),
                         p.getString("first","Fit5"),p.getInt("days",14),phone,
-                        automatic?"scheduled":"manual",p.getInt("interval",0),p.getLong("autoSent",0)).toString();
+                        retry?"network_retry":automatic?"scheduled":"manual",p.getInt("interval",0),p.getLong("autoSent",0)).toString();
                 JSONObject obj=new JSONObject(json);
                 late=System.currentTimeMillis()/1000-latest(obj)>p.getInt("age",30)*60L;
                 phase="Сохранение отчёта";
@@ -100,8 +113,29 @@ public final class SyncJob extends JobService {
                 if(p.getBoolean("cloud",false)){
                     phase="Отчёт на телефоне. Диск не подтверждён, проверьте сеть и вход";
                     p.edit().putString("state","Сверка с Google Диском…").apply();
-                    try{new Cloud(c).send(archive);}
-                    catch(Exception failure){throw new Cloud.Failure(Cloud.explain(failure));}
+                    Runnable guard=()->{
+                        if(!p.getBoolean("cloud",false)||(automatic&&(task.stopped||!Recovery.enabled(c))))
+                            throw new CancellationException();
+                        if(epoch!=Recovery.losses||!Recovery.online(c))throw new IllegalStateException("offline");
+                    };
+                    try{
+                        guard.run();
+                        new Cloud(c).send(archive,guard);
+                        guard.run();
+                    }catch(Exception failure){
+                        if(failure instanceof CancellationException)throw new Cloud.Failure("Отправка остановлена");
+                        boolean offline=!Recovery.online(c)||epoch!=Recovery.losses;
+                        if(Recovery.enabled(c)&&(offline||Cloud.transientError(failure))){
+                            Recovery.request(c,offline?0:60000);
+                            throw new Cloud.Failure(offline?"Связь прервалась · при восстановлении соберём новый отчёт":
+                                Cloud.explain(failure)+" · повтор с новыми данными");
+                        }
+                        Recovery.clear(c);
+                        throw new Cloud.Failure(Cloud.explain(failure));
+                    }
+                    synchronized(Recovery.class){
+                        if(epoch==Recovery.losses)Recovery.clear(c);
+                    }
                     result="Файлы на Диске проверены";
                     long confirmed=System.currentTimeMillis()/1000;
                     SharedPreferences.Editor delivery=p.edit().putLong("sent",confirmed).putString("driveStatus","Диск подключён · файлы проверены");
@@ -138,12 +172,32 @@ public final class SyncJob extends JobService {
         });
         return true;
     }
-    volatile JobParameters current;
+    private final Map<Integer,Attempt> running=new HashMap<>();
     @Override public boolean onStartJob(JobParameters args){
-        current=args;
-        return submit(this,()->new Handler(Looper.getMainLooper()).post(()->{
-            if(current==args){current=null;jobFinished(args,false);}
-        }));
+        int id=args.getJobId();
+        boolean retry=id==Recovery.ID;
+        if(retry&&!Recovery.pending(this))return false;
+        if(!retry&&prefs(this).getInt("interval",0)==0)return false;
+        if(retry)recovering=true;
+        Attempt task=new Attempt(retry);
+        Runnable finish=()->new Handler(Looper.getMainLooper()).post(()->{
+            if(running.get(id)!=task)return;
+            running.remove(id);
+            if(retry)recovering=false;
+            jobFinished(args,retry&&Recovery.pending(this));
+        });
+        running.put(id,task);
+        if((retry&&!Recovery.online(this))||!submit(this,finish,task))finish.run();
+        return true;
     }
-    @Override public boolean onStopJob(JobParameters args){current=null;return false;}
+    @Override public boolean onStopJob(JobParameters args){
+        Attempt task=running.remove(args.getJobId());
+        if(task!=null)task.stopped=true;
+        if(args.getJobId()==Recovery.ID){
+            recovering=false;
+            return Recovery.pending(this);
+        }
+        if(task!=null&&Recovery.enabled(this))Recovery.request(this,60000);
+        return false;
+    }
 }

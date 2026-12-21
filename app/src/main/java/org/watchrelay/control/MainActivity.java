@@ -55,6 +55,7 @@ public class MainActivity extends Activity {
     String name(String key){return key.equals("W4")?"Watch 4 Pro":"Fit 5 Pro";}
     public void onCreate(Bundle b){
         super.onCreate(b);p=SyncJob.prefs(this);
+        Recovery.configure(this);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         scroll=new ScrollView(this);scroll.setBackgroundColor(paper);
         root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);
@@ -103,7 +104,7 @@ public class MainActivity extends Activity {
         boolean busy=SyncJob.busy,cloud=p.getBoolean("cloud",false),file=!p.getString("uri","").isEmpty();
         long now=System.currentTimeMillis()/1000;
         label(root,"WatchRelay",29,ink,true);
-        label(root,"1.0  /  БЕТА 4     •     Время МСК",13,muted,false).setPadding(0,0,0,dp(16));
+        label(root,"1.0  /  БЕТА 5     •     Время МСК",13,muted,false).setPadding(0,0,0,dp(16));
         LinearLayout c=card(ink);
         String pick=null;
         for(String d:devices){
@@ -116,6 +117,7 @@ public class MainActivity extends Activity {
         label(c,"Отчёт  "+at(data.optLong("at"))+"\nДиск  "+at(p.getLong("sent",0)),14,0xffc7e9e3,false);
         label(c,busy?p.getString("state","Обработка…"):p.getString("log","Выберите источник и запустите проверку").split("\n")[0],14,Color.WHITE,false);
         label(c,"Автовыгрузка на Диск  ·  "+at(p.getLong("autoSent",0)),14,0xffc7e9e3,false);
+        if(Recovery.pending(this))label(c,"Ждём повторной выгрузки · отчёт будет собран заново",14,Color.WHITE,false);
         if(p.contains("driveStatus"))label(c,p.getString("driveStatus",""),14,0xffc7e9e3,false);
         if(!busy)button(c,cloud?"Обновить и отправить на Диск":"Обновить на телефоне",true,()->SyncJob.submit(this,null));
         boolean scheduled=getSystemService(android.app.job.JobScheduler.class).getPendingJob(SyncJob.ID)!=null;
@@ -133,7 +135,7 @@ public class MainActivity extends Activity {
                 SyncJob.submit(this,null);
             }));
         button(root,"Скопировать диагностику",false,()->{
-            String msg="WatchRelay beta 4 · Android "+Build.VERSION.SDK_INT+" · "+(file?"SQLite":"ROOT")+" · "+
+            String msg="WatchRelay beta 5 · Android "+Build.VERSION.SDK_INT+" · "+(file?"SQLite":"ROOT")+" · "+
                     (SyncJob.busy?p.getString("state",""):p.getString("log","Нет событий").split("\n")[0]);
             getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("WatchRelay",msg+" · "+p.getString("driveStatus","")+" · "+priorities+" · расписание "+(scheduled?p.getInt("interval",0):0)+" мин · авто на Диске "+at(p.getLong("autoSent",0))+" · "+p.getString("reserve","")));
             toast("Скопировано без показателей здоровья");
@@ -205,6 +207,7 @@ public class MainActivity extends Activity {
     void driveState(boolean enabled,String status){
         String line=SyncJob.at(System.currentTimeMillis()/1000)+"  "+status;
         p.edit().putBoolean("cloud",enabled).putString("driveStatus",line).apply();
+        Recovery.configure(this);
     }
     void auth(){
         driveState(false,"Ожидание ответа Google…");

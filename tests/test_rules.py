@@ -43,6 +43,15 @@ INSERT INTO BASE_ACTIVITY_SUMMARY VALUES(8,'private-title',{t*1000},'{{"active_c
             for f in (p/'out').glob('WR_*'):
                 self.assertNotIn('private-title',f.read_text())
                 self.assertNotIn('USER_ID',f.read_text())
+            (p/'out').rename(p/'old')
+            with sqlite3.connect(p/'gb') as changed:
+                changed.execute("INSERT INTO HUAWEI_ACTIVITY_SAMPLE VALUES (8,?,0,11,3,78,99,66,777)",(t+65,))
+            fresh=json.loads(e.generate(tmp,'Fit5',3,False,'network_retry',15,t))
+            self.assertEqual(fresh['trigger'],'network_retry')
+            self.assertEqual(fresh['Fit5']['HEART_RATE'][0],78)
+            index=json.loads((p/'out'/'GB_Health_Index.txt').read_text().strip().splitlines()[-1])
+            self.assertEqual(index['sync']['trigger'],'network_retry')
+            self.assertEqual(index['sync']['previous_auto_drive_msk'],e.stamp(t))
     def test_phone_only_fills_uncovered_minutes(self):
         db=sqlite3.connect(':memory:')
         db.row_factory=sqlite3.Row
