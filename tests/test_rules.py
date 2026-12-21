@@ -1,25 +1,45 @@
-import sys,unittest
-sys.path.insert(0,"app/src/main/assets")
-import relay
-
-def samples(t):
-    iso=relay.dt.datetime.fromtimestamp(t,relay.TZ).isoformat()
-    return {"stats":{"HUAWEI_ACTIVITY_SAMPLE":{"HEART_RATE":[1,60,60,60,60,iso]}}}
+import sys,unittest,time,tempfile,sqlite3,json
+from pathlib import Path
+sys.path.insert(0,"app/src/main/python")
+import engine as e
 
 class RuleTests(unittest.TestCase):
-    def select(self,a,b,priority="W4"):
-        idx={"days":{"d":{"W4":samples(a),"Fit5":samples(b)}}}
-        return relay.choose(idx,10000,priority,10)["selected"]
     def test_priority(self):
-        self.assertEqual(self.select(9400,9999),"W4")
-        self.assertEqual(self.select(9999,9400,"Fit5"),"Fit5")
-    def test_missing(self):
-        self.assertEqual(self.select(9000,9999),"Fit5")
-        self.assertEqual(self.select(10060,5000),"")
-        self.assertEqual(relay.choose({},10000,"W4",10)["selected"],"")
-    def test_zero_steps_cannot_replace_pulse(self):
-        x=samples(9999)
-        d=x["stats"]["HUAWEI_ACTIVITY_SAMPLE"]
-        d["STEPS"]=d.pop("HEART_RATE")
-        d["STEPS"][4]=0
-        self.assertEqual(relay.choose({"days":{"d":{"W4":x}}},10000,"W4",5)["selected"],"")
+        p={1:{'W4':{0},'Fit5':{9}},2:{'W4':{1,2},'Fit5':{4}}}
+        self.assertEqual(e.select(p,['W4','Fit5']),{1:(0,'W4'),2:(4,'Fit5')})
+        self.assertEqual(e.select(p,['Fit5','W4'])[1],(9,'Fit5'))
+    def test_phone(self):
+        r=[dict(a=0,b=120000,v=20)]*2
+        self.assertEqual(e.phone_steps(r,0,120,{0}),{1:10})
+    def test_export(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp)
+            db=sqlite3.connect(p/'gb')
+            t=int(time.time())-90
+            db.executescript(f"""
+CREATE TABLE DEVICE (_id INTEGER, MODEL TEXT,TYPE_NAME TEXT);
+INSERT INTO DEVICE VALUES (7,'Medes-L19L','HUAWEIWATCH4PRO'),(8,'Niki-B29W','HUAWEIWATCHFIT5PRO');
+CREATE TABLE HUAWEI_ACTIVITY_SAMPLE (DEVICE_ID INTEGER,TIMESTAMP INTEGER,OTHER_TIMESTAMP INTEGER,SOURCE INTEGER,STEPS INTEGER,HEART_RATE INTEGER,SPO INTEGER,RESTING_HEART_RATE INTEGER,USER_ID INTEGER);
+INSERT INTO HUAWEI_ACTIVITY_SAMPLE VALUES (7,{t},0,11,4,255,0,0,777),(8,{t},0,11,9,65,99,66,777);
+CREATE TABLE HUAWEI_ECG_SUMMARY_SAMPLE(DEVICE_ID INTEGER,ECG_ID INTEGER,START_TIMESTAMP INTEGER);
+INSERT INTO HUAWEI_ECG_SUMMARY_SAMPLE VALUES (8,1,{t});
+CREATE TABLE HUAWEI_ECG_DATA_SAMPLE(ECG_ID INTEGER,TIME_DELTA INTEGER,VALUE REAL);
+INSERT INTO HUAWEI_ECG_DATA_SAMPLE VALUES(1,1,-1.2);
+CREATE TABLE HUAWEI_WORKOUT_SUMMARY_SAMPLE(WORKOUT_ID INTEGER,DEVICE_ID INTEGER,START_TIMESTAMP INTEGER,END_TIMESTAMP INTEGER,WORKOUT_NUMBER INTEGER,CALORIES INTEGER,DURATION INTEGER,TYPE INTEGER);
+INSERT INTO HUAWEI_WORKOUT_SUMMARY_SAMPLE VALUES(1,8,{t},{t+10},3,7,10,1);
+CREATE TABLE HUAWEI_WORKOUT_DATA_SAMPLE(WORKOUT_ID INTEGER,TIMESTAMP INTEGER,HEART_RATE INTEGER);
+INSERT INTO HUAWEI_WORKOUT_DATA_SAMPLE VALUES(1,{t},68);
+CREATE TABLE BASE_ACTIVITY_SUMMARY (DEVICE_ID INTEGER,NAME TEXT,START_TIME INTEGER,SUMMARY_DATA TEXT);
+INSERT INTO BASE_ACTIVITY_SUMMARY VALUES(8,'private-title',{t*1000},'{{"active_calories":{{"value":8}}}}');
+""")
+            db.close()
+            result=json.loads(e.generate(tmp,'W4',3,False))
+            self.assertEqual(result['issues'],[])
+            self.assertEqual(result['lastWorkout']['active_kcal'],8)
+            self.assertEqual(result['tables']['HUAWEI_ECG_DATA_SAMPLE'],1)
+            raw=(p/'out'/'WR_Minutes.txt').read_text()
+            self.assertEqual(json.loads(raw)['HEART_RATE'],[65,'Fit5'])
+            self.assertEqual(json.loads(raw)['STEPS'],[4,'W4'])
+            for f in (p/'out').glob('WR_*'):
+                self.assertNotIn('private-title',f.read_text())
+                self.assertNotIn('USER_ID',f.read_text())

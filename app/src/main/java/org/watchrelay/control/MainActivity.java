@@ -12,9 +12,11 @@ import java.util.*;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
 import org.json.JSONObject;
+import org.json.JSONArray;
+import com.google.android.gms.auth.api.identity.*;
+import java.util.zip.*;
 
 public class MainActivity extends Activity {
-    static final String PERM="com.termux.permission.RUN_COMMAND";
     static final int ink=0xff143c40, teal=0xff04695e, muted=0xff456465, paper=0xfff0f5f3;
     SharedPreferences p;
     LinearLayout root;
@@ -51,9 +53,8 @@ public class MainActivity extends Activity {
         f.setTimeZone(TimeZone.getTimeZone("Europe/Moscow"));return f.format(new Date(t*1000));
     }
     String name(String key){return key.equals("W4")?"Watch 4 Pro":"Fit 5 Pro";}
-    boolean granted(){return checkSelfPermission(PERM)==PackageManager.PERMISSION_GRANTED;}
     public void onCreate(Bundle b){
-        super.onCreate(b);p=getSharedPreferences("relay",0);
+        super.onCreate(b);p=SyncJob.prefs(this);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         scroll=new ScrollView(this);scroll.setBackgroundColor(paper);
         root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);
@@ -64,94 +65,131 @@ public class MainActivity extends Activity {
     }
     protected void onResume(){super.onResume();p.registerOnSharedPreferenceChangeListener(listener);tick.run();}
     protected void onPause(){p.unregisterOnSharedPreferenceChangeListener(listener);timer.removeCallbacks(tick);super.onPause();}
+    void toast(String msg){Toast.makeText(this,msg,Toast.LENGTH_LONG).show();}
+    void confirm(String msg,Runnable action){
+        new AlertDialog.Builder(this).setMessage(msg).setNegativeButton("Отмена",null)
+                .setPositiveButton("Продолжить",(d,i)->action.run()).show();
+    }
+    void choice(String title,String[] names,java.util.function.IntConsumer listener){
+        new AlertDialog.Builder(this).setTitle(title).setItems(names,(d,i)->listener.accept(i)).show();
+    }
+    void number(LinearLayout c,String title,String key,int fallback,int... values){
+        String[] options=new String[values.length];
+        for(int i=0;i<values.length;i++)options[i]=values[i]==0?"Выключено":""+values[i];
+        button(c,title+"  ·  "+p.getInt(key,fallback),false,()->choice(title,options,i->{
+            if(key.equals("interval")){
+                if(!SyncJob.schedule(this,values[i]))toast("Планировщик недоступен");
+                if(values[i]!=0 && Build.VERSION.SDK_INT>=33)requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"},7);
+            }else p.edit().putInt(key,values[i]).apply();
+        }));
+    }
+    String measurement(JSONObject dev,String key,String unit){
+        JSONArray a=dev==null?null:dev.optJSONArray(key);
+        return a==null?"—":a.optString(0)+unit+"  ·  "+at(a.optLong(1));
+    }
     void draw(){
         int y=scroll.getScrollY();root.removeAllViews();
-        JSONObject obj;
-        try{obj=new JSONObject(p.getString("data","{}"));}catch(Exception e){obj=new JSONObject();}
-        long now=System.currentTimeMillis()/1000;
-        int limit=p.getInt("limit",15);
+        JSONObject data;
+        try{data=new JSONObject(p.getString("report","{}"));}catch(Exception e){data=new JSONObject();}
         String first=p.getString("first","W4");
         String[] devices={first,first.equals("W4")?"Fit5":"W4"};
-        long busy=p.getLong("busy",0);
-        boolean waiting=busy>0 && now-busy< p.getInt("timeout",45);
-        label(root,"WatchRelay",28,ink,true);
-        label(root,"Синхронизация  /  МСК",14,muted,false).setPadding(0,0,0,dp(15));
+        boolean busy=SyncJob.busy,cloud=p.getBoolean("cloud",false),file=!p.getString("uri","").isEmpty();
+        long now=System.currentTimeMillis()/1000;
+        label(root,"WatchRelay",29,ink,true);
+        label(root,"1.0  /  БЕТА     •     Время МСК",13,muted,false).setPadding(0,0,0,dp(16));
         LinearLayout c=card(ink);
-        String source="";
+        String pick=null;
         for(String d:devices){
-            JSONObject dev=obj.optJSONObject(d);
-            if(dev==null)continue;
-            long ts=dev.optLong("when");
-            if(ts>0 && now>=ts && now-ts<=limit*60L){source=d;break;}
+            long ts=SyncJob.time(data.optJSONObject(d),"HEART_RATE");
+            if(ts>0&&now>=ts&&now-ts<=p.getInt("age",30)*60){pick=d;break;}
         }
-        boolean seen=obj.has("enabled");
-        label(c,!seen?"ПЕРВОЕ ПОДКЛЮЧЕНИЕ":source.isEmpty()?"НЕТ СВЕЖЕГО ПУЛЬСА":name(source),14,0xff99ebcc,true);
-        label(c,!seen?"Связь с Termux":source.isEmpty()?"— уд/мин":obj.optJSONObject(source).optInt("hr")+" уд/мин",31,Color.WHITE,true);
-        if(!source.isEmpty())label(c,"Измерение "+at(obj.optJSONObject(source).optLong("when")),15,Color.WHITE,false);
-        label(c,seen?"Индекс на "+at(obj.optLong("at")):"Нужен HealthExport 3.3.1",14,0xffc7e9e3,false);
-        c=card(Color.WHITE);
-        label(c,waiting?"Выполняется…":busy>0?"Нет ответа. Проверьте настройки.":p.getString("message","Статус не запрашивался"),16,ink,true);
-        if(seen){
-            label(c,"Проверка "+at(p.getLong("received",0)/1000)+"\nПроцесс при проверке "+(obj.optBoolean("running")?"работал":"остановлен")+"\nФайлов "+obj.optInt("files")+"  ·  Ограничений "+obj.optInt("issues"),14,muted,false);
-        }
-        if(!waiting){
-            button(c,granted()?"Проверить состояние":"Разрешить связь с Termux",true,()->runOp("status"));
-            if(granted())button(c,"Выгрузить 14 дней на Диск",false,()->confirm("once","Отправить данные часов, включая доступные ЭКГ, в настроенную папку Google Диска?"));
-        }
+        label(c,pick==null?"НЕТ СВЕЖЕГО ПУЛЬСА":name(pick),14,0xff99ebcc,true);
+        label(c,pick==null?"— уд/мин":data.optJSONObject(pick).optJSONArray("HEART_RATE").optString(0)+" уд/мин",32,Color.WHITE,true);
+        if(pick!=null)label(c,"Измерение  "+at(SyncJob.time(data.optJSONObject(pick),"HEART_RATE")),15,Color.WHITE,false);
+        label(c,"Отчёт  "+at(data.optLong("at"))+"\nДиск  "+at(p.getLong("sent",0)),14,0xffc7e9e3,false);
+        label(c,busy?p.getString("state","Обработка…"):p.getString("log","Выберите источник и запустите проверку").split("\n")[0],14,Color.WHITE,false);
+        if(!busy)button(c,cloud?"Обновить и отправить на Диск":"Обновить на телефоне",true,()->SyncJob.submit(this,null));
         for(String d:devices){
-            JSONObject j=obj.optJSONObject(d);if(j==null)continue;
-            c=card(Color.WHITE);label(c,name(d),18,ink,true);
-            label(c,"Последняя активность или пульс  "+at(j.optLong("last"))+"\nПульс  "+j.optString("hr","—")+"  ·  "+at(j.optLong("when"))+"\nЗаряд  "+j.optString("battery","—")+"%  ·  "+at(j.optLong("batteryTime")),14,muted,false);
+            JSONObject dev=data.optJSONObject(d);
+            c=card(Color.WHITE);label(c,name(d),19,ink,true);
+            label(c,"Пульс   "+measurement(dev,"HEART_RATE"," уд/мин")+"\nЗапись шагов   "+at(SyncJob.time(dev,"STEPS"))+
+                "\nЗаряд   "+measurement(dev,"LEVEL","%")+"\nSpO₂   "+measurement(dev,"SPO","%")+"\nСтресс   "+measurement(dev,"STRESS",""),14,muted,false);
         }
-        c=card(Color.WHITE);label(c,"Правила экрана",19,ink,true);
-        label(c,"Показывать последний пульс с первых часов. При пропуске переходить ко вторым. Настройки дневника не меняются.",14,muted,false);
-        button(c,"Первый источник  ·  "+name(first),false,()->pick(true));
-        button(c,"Свежесть пульса  ·  "+limit+" мин",false,()->pick(false));
-        c=card(Color.WHITE);label(c,"Автозапуск экспорта",19,ink,true);
-        label(c,"Только HealthExport 3.3.1. Основная сводка и тренировки управляются отдельно.",14,muted,false);
-        if(seen)label(c,"Включён  "+(obj.optBoolean("enabled")?"да":"нет")+"  ·  Файл запуска  "+(obj.optBoolean("boot")?"есть":"нет")+"\nПланировщик  "+(!obj.has("job")?"нет подтверждения":obj.optBoolean("job")?"зарегистрирован":"задание отсутствует"),14,muted,false);
-        if(!waiting&&granted()){
-            button(c,"Включить и проверить запуск",true,()->confirm("install","Запустить HealthExport с отправкой данных, включая ЭКГ, на настроенный Google Диск каждые 5 минут и зарегистрировать фоновую проверку?"));
-            button(c,"Остановить экспорт",false,()->confirm("stop","Отключить запуск HealthExport и его задание? Начатый цикл может завершиться."));
+        if(data.has("at")){
+            c=card(Color.WHITE);label(c,"Отчёт  ·  "+data.optInt("files")+" файлов",19,ink,true);
+            JSONObject steps=data.optJSONObject("steps");
+            StringBuilder totals=new StringBuilder("Шаги за день отчёта");
+            if(steps!=null)for(String d:new String[]{"W4","Fit5","Phone"})if(steps.has(d))totals.append("\n").append(d.equals("Phone")?"Телефон ≈":name(d)).append("  ").append(steps.optString(d));
+            label(c,totals.toString(),15,ink,false);
+            JSONObject w=data.optJSONObject("lastWorkout");
+            if(w!=null)label(c,"Тренировок  "+data.optInt("workouts")+"\n"+w.optString("title")+"  ·  "+w.optString("active_kcal")+" ккал\n"+w.optString("start"),15,ink,false);
+            label(c,"Ограничения  "+data.optString("issues"),14,muted,false);
+            JSONObject tables=data.optJSONObject("tables");
+            if(tables!=null)button(c,"Полнота данных",false,()->{
+                StringBuilder list=new StringBuilder();
+                for(Iterator<String> it=tables.keys();it.hasNext();){
+                    String k=it.next();list.append(k.replace("HUAWEI_","").replace("_SAMPLE","")).append("   ").append(tables.optInt(k)).append("\n");
+                }
+                new AlertDialog.Builder(this).setTitle("Количество записей").setMessage(list).setPositiveButton("Закрыть",null).show();
+            });
+            if(!busy)button(c,"Сохранить отчёт ZIP",false,()->confirm("В архиве медицинские данные, включая доступные ЭКГ. Выберите закрытое хранилище.",()->startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/zip").putExtra(Intent.EXTRA_TITLE,"WatchRelay.zip"),3)));
         }
-        c=card(Color.WHITE); label(c,"Подключение",18,ink,true);
-        label(c,"В Termux включите allow-external-apps=true в ~/.termux/termux.properties и выполните termux-reload-settings. Разрешение RUN_COMMAND даёт широкие права запуска команд. Выдавайте его только проверенной сборке.",14,muted,false);
-        button(c,"Открыть Termux",false,()->{
-            Intent i=getPackageManager().getLaunchIntentForPackage("com.termux");
-            if(i!=null)startActivity(i);else toast("Termux не найден");
-        });
+        if(!busy){
+            c=card(Color.WHITE);label(c,"Источник",19,ink,true);
+            label(c,file?"Экспорт SQLite из Gadgetbridge. Обновляйте выбранный файл.":"ROOT  ·  копия базы Gadgetbridge только для чтения. Часы синхронизирует Gadgetbridge.",14,muted,false);
+            button(c,"Выбрать файл SQLite",false,()->startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION),1));
+            if(file)button(c,"Вернуться к ROOT",false,()->p.edit().remove("uri").apply());
+            else button(c,"Резерв шагов телефона  ·  "+(p.getBoolean("phone",false)?"вкл":"выкл"),false,()->{
+                if(p.getBoolean("phone",false))p.edit().putBoolean("phone",false).apply();
+                else confirm("Для шагов нужна временная копия базы Health Connect в закрытой памяти. Из неё выбираются только шаги модели телефона.",()->p.edit().putBoolean("phone",true).apply());
+            });
+            c=card(Color.WHITE);label(c,"Правила и автозапуск",19,ink,true);
+            label(c,"Изменения применятся при следующей обработке. Приоритет по минутам. Телефон заполняет пропуски шагов.",14,muted,false);
+            button(c,"Сначала  ·  "+name(first),false,()->choice("Приоритет",new String[]{name("W4"),name("Fit5")},i->p.edit().putString("first",i==0?"W4":"Fit5").apply()));
+            number(c,"Период отчёта, дней","days",14,1,3,7,14);
+            number(c,"Порог задержки, мин","age",30,5,15,30,60,120);
+            number(c,"Автосбор, мин","interval",0,0,15,30,60,180);
+            boolean pending=getSystemService(android.app.job.JobScheduler.class).getPendingJob(SyncJob.ID)!=null;
+            label(c,(pending?"Задание зарегистрировано":"Задания нет")+". 0 выключает автосбор. Android может задерживать запуск.",14,muted,false);
+            c=card(Color.WHITE);label(c,"Google Диск",19,ink,true);
+            label(c,"Папка WatchRelay-GB  ·  "+(cloud?"выгрузка включена":"только локально"),14,muted,false);
+            button(c,cloud?"Отключить отправку":"Подключить Google Диск",false,()->{
+                if(cloud)p.edit().putBoolean("cloud",false).apply();
+                else confirm("При каждом обновлении загружать отчёты обоих часов, включая ЭКГ, в отдельную папку Google Диска? Старые файлы не удаляются.",this::auth);
+            });
+        }
+        c=card(Color.WHITE);label(c,"Журнал",18,ink,true);label(c,p.getString("log","Нет событий"),13,muted,false);
         scroll.post(()->scroll.scrollTo(0,y));
     }
-    void toast(String msg){Toast.makeText(this,msg,Toast.LENGTH_LONG).show();}
-    void pick(boolean device){
-        String[] labels=device?new String[]{"Watch 4 Pro","Fit 5 Pro"}:new String[]{"5","10","15","30","60"};
-        new AlertDialog.Builder(this).setTitle(device?"Первый источник":"Свежесть в минутах").setItems(labels,(d,i)->{
-            if(device)p.edit().putString("first",i==0?"W4":"Fit5").apply();
-            else p.edit().putInt("limit",Integer.parseInt(labels[i])).apply();
-        }).show();
+    void auth(){
+        Cloud.auth(this).addOnSuccessListener(this,r->{
+            try{
+                if(r.hasResolution())startIntentSenderForResult(r.getPendingIntent().getIntentSender(),2,null,0,0,0);
+                else linked(r);
+            }catch(Exception e){toast("Проверьте разрешения Google");}
+        }).addOnFailureListener(this,e->toast("Проверьте Google Play и регистрацию OAuth для WatchRelay"));
     }
-    void confirm(String op,String msg){
-        new AlertDialog.Builder(this).setMessage(msg).setNegativeButton("Отмена",null).setPositiveButton("Продолжить",(d,i)->runOp(op)).show();
+    void linked(AuthorizationResult r){
+        if(r.getAccessToken()!=null)p.edit().putBoolean("cloud",true).apply();
+        else toast("Нет доступа к Диску");
     }
-    public void onRequestPermissionsResult(int code,String[] names,int[] results){
-        super.onRequestPermissionsResult(code,names,results);
-        if(granted())runOp("status");else toast("Проверьте разрешение в настройках приложения");
-    }
-    void runOp(String op){
-        if(!granted()){requestPermissions(new String[]{PERM},100);return;}
-        try(InputStream in=getAssets().open("relay.py")){
-            ByteArrayOutputStream buf=new ByteArrayOutputStream();byte[] part=new byte[4096];int n;
-            while((n=in.read(part))!=-1)buf.write(part,0,n);
-            int id=p.getInt("request",0)+1;
-            Intent reply=new Intent(this,Result.class).setAction("org.watchrelay.reply."+id);
-            PendingIntent callback=PendingIntent.getBroadcast(this,id,reply,PendingIntent.FLAG_ONE_SHOT|(Build.VERSION.SDK_INT>=31?PendingIntent.FLAG_MUTABLE:0));
-            String k="com.termux.RUN_COMMAND";
-            Intent i=new Intent(k).setClassName("com.termux","com.termux.app.RunCommandService");
-            i.putExtra(k+"_PATH","/data/data/com.termux/files/usr/bin/python");
-            i.putExtra(k+"_ARGUMENTS",new String[]{"-c",new String(buf.toByteArray(),StandardCharsets.UTF_8),op,p.getString("first","W4"),String.valueOf(p.getInt("limit",15))});
-            i.putExtra(k+"_BACKGROUND",true);i.putExtra(k+"_PENDING_INTENT",callback);
-            p.edit().putInt("request",id).putLong("busy",System.currentTimeMillis()/1000).putInt("timeout",op.equals("once")?760:90).apply();
-            if(startService(i)==null)throw new IOException();
-        }catch(Exception e){p.edit().remove("busy").putString("message","Не удалось вызвать Termux. Проверьте доступ.").apply();}
+    protected void onActivityResult(int request,int code,Intent data){
+        super.onActivityResult(request,code,data);
+        if(code!=RESULT_OK||data==null)return;
+        try{
+            if(request==1){
+                getContentResolver().takePersistableUriPermission(data.getData(),Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                p.edit().putString("uri",data.getData().toString()).apply();
+            }else if(request==2)linked(Identity.getAuthorizationClient(this).getAuthorizationResultFromIntent(data));
+            else if(request==3)SyncJob.queue.execute(()->{
+                try(ZipOutputStream zip=new ZipOutputStream(getContentResolver().openOutputStream(data.getData()))){
+                    for(File f:new File(getNoBackupFilesDir(),"reports").listFiles()){
+                        zip.putNextEntry(new ZipEntry(f.getName()));java.nio.file.Files.copy(f.toPath(),zip);zip.closeEntry();
+                    }
+                    zip.finish();
+                }catch(Exception e){runOnUiThread(()->toast("Не удалось сохранить"));return;}
+                runOnUiThread(()->toast("Архив сохранён"));
+            });
+        }catch(Exception e){toast("Доступ не получен");}
     }
 }
