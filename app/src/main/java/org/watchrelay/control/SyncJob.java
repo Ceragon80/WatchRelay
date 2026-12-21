@@ -64,12 +64,18 @@ public final class SyncJob extends JobService {
         final boolean retry;
         volatile boolean stopped;
         Attempt(boolean retry){this.retry=retry;}
+        void observe(Context c){Recovery.configure(c);}
+        boolean online(Context c){return Recovery.online(c);}
+        void deliver(Context c,File reports,Runnable guard)throws Exception{
+            new Cloud(c).send(reports,guard);
+        }
     }
     static synchronized boolean submit(Context context,Runnable done,Attempt task){
         if(busy)return false;
         final boolean retry=task!=null&&task.retry;
         final boolean automatic=task!=null;
-        Recovery.configure(context);
+        final Attempt attempt=automatic?task:new Attempt(false);
+        attempt.observe(context);
         if(retry&&!Recovery.pending(context))return false;
         final long epoch=Recovery.losses;
         busy=true;
@@ -116,15 +122,15 @@ public final class SyncJob extends JobService {
                     Runnable guard=()->{
                         if(!p.getBoolean("cloud",false)||(automatic&&(task.stopped||!Recovery.enabled(c))))
                             throw new CancellationException();
-                        if(epoch!=Recovery.losses||!Recovery.online(c))throw new IllegalStateException("offline");
+                        if(epoch!=Recovery.losses||!attempt.online(c))throw new IllegalStateException("offline");
                     };
                     try{
                         guard.run();
-                        new Cloud(c).send(archive,guard);
+                        attempt.deliver(c,archive,guard);
                         guard.run();
                     }catch(Exception failure){
                         if(failure instanceof CancellationException)throw new Cloud.Failure("Отправка остановлена");
-                        boolean offline=!Recovery.online(c)||epoch!=Recovery.losses;
+                        boolean offline=!attempt.online(c)||epoch!=Recovery.losses;
                         if(Recovery.enabled(c)&&(offline||Cloud.transientError(failure))){
                             Recovery.request(c,offline?0:60000);
                             throw new Cloud.Failure(offline?"Связь прервалась · при восстановлении соберём новый отчёт":

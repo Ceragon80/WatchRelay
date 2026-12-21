@@ -79,6 +79,53 @@ public class SmokeTest {
             assertTrue(new File(target+"-wal").length()>0);
         }
     }
+    @Test public void failedDeliveryRebuildsOnceFromCurrentDatabase() throws Exception {
+        Context c=ApplicationProvider.getApplicationContext();
+        File file=new File(c.getFilesDir(),"offline.sqlite");
+        long t=System.currentTimeMillis()/1000-180;
+        try(SQLiteDatabase db=SQLiteDatabase.openOrCreateDatabase(file,(SQLiteDatabase.CursorFactory)null)){
+            db.execSQL("CREATE TABLE DEVICE (_id INTEGER, MODEL TEXT, TYPE_NAME TEXT)");
+            db.execSQL("INSERT INTO DEVICE VALUES (7,'Medes-L19L','HUAWEIWATCH4PRO'),(8,'Niki-B29W','HUAWEIWATCHFIT5PRO')");
+            db.execSQL("CREATE TABLE HUAWEI_ACTIVITY_SAMPLE (DEVICE_ID INTEGER,TIMESTAMP INTEGER,OTHER_TIMESTAMP INTEGER,SOURCE INTEGER,STEPS INTEGER,HEART_RATE INTEGER,SPO INTEGER,RESTING_HEART_RATE INTEGER)");
+            db.execSQL("INSERT INTO HUAWEI_ACTIVITY_SAMPLE VALUES (8,"+t+",0,11,9,65,99,66)");
+        }
+        java.util.List<String> sent=new java.util.ArrayList<>();
+        class Simulated extends SyncJob.Attempt {
+            Simulated(boolean retry){super(retry);}
+            @Override void observe(Context ctx){}
+            @Override boolean online(Context ctx){return true;}
+            @Override void deliver(Context ctx,File dir,Runnable guard)throws Exception{
+                if(!retry)throw new java.net.SocketTimeoutException();
+                guard.run();
+                sent.add(new String(java.nio.file.Files.readAllBytes(new File(dir,"WR_Minutes.txt").toPath())));
+            }
+        }
+        android.content.SharedPreferences p=SyncJob.prefs(c);
+        p.edit().clear().putString("uri",android.net.Uri.fromFile(file).toString())
+                .putBoolean("cloud",true).putInt("interval",15).commit();
+        try{
+            assertTrue(SyncJob.submit(c,null,new Simulated(false)));
+            SyncJob.queue.submit(()->{}).get(60,java.util.concurrent.TimeUnit.SECONDS);
+            assertTrue(p.getString("log",""),Recovery.pending(c));
+            assertEquals(0,p.getLong("autoSent",0));
+            try(SQLiteDatabase db=SQLiteDatabase.openOrCreateDatabase(file,(SQLiteDatabase.CursorFactory)null)){
+                db.execSQL("INSERT INTO HUAWEI_ACTIVITY_SAMPLE VALUES (8,"+(t+90)+",0,11,3,78,99,66)");
+            }
+            assertTrue(SyncJob.submit(c,null,new Simulated(true)));
+            SyncJob.queue.submit(()->{}).get(60,java.util.concurrent.TimeUnit.SECONDS);
+            assertEquals(1,sent.size());
+            assertTrue(sent.get(0).contains("78"));
+            JSONObject report=new JSONObject(p.getString("report",""));
+            assertEquals(78,report.getJSONObject("Fit5").getJSONArray("HEART_RATE").getInt(0));
+            assertEquals("network_retry",report.getString("trigger"));
+            assertTrue(p.getLong("autoSent",0)>0);
+            assertFalse(Recovery.pending(c));
+            assertFalse(SyncJob.submit(c,null,new Simulated(true)));
+        }finally{
+            p.edit().clear().commit();
+            Recovery.configure(c);
+        }
+    }
     @Test public void opensAndProcessesFixture() throws Exception {
         Context c=ApplicationProvider.getApplicationContext();
         File file=new File(c.getFilesDir(),"synthetic.sqlite");

@@ -79,7 +79,15 @@ final class Recovery {
                         request(c,0);
                     }else if(down){
                         down=false;
-                        if(pending(c))request(c,0);
+                        if(pending(c)){
+                            request(c,0);
+                            // Do not wait for Android batching if this process is alive.
+                            // The persisted job remains a fallback if the process dies.
+                            SyncJob.queue.execute(()->{
+                                if(pending(c)&&online(c)&&!SyncJob.recovering)
+                                    SyncJob.submit(c,null,new SyncJob.Attempt(true));
+                            });
+                        }
                     }
                 }
             }
