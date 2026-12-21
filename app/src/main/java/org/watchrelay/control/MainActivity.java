@@ -103,7 +103,7 @@ public class MainActivity extends Activity {
         boolean busy=SyncJob.busy,cloud=p.getBoolean("cloud",false),file=!p.getString("uri","").isEmpty();
         long now=System.currentTimeMillis()/1000;
         label(root,"WatchRelay",29,ink,true);
-        label(root,"1.0  /  БЕТА 2     •     Время МСК",13,muted,false).setPadding(0,0,0,dp(16));
+        label(root,"1.0  /  БЕТА 3     •     Время МСК",13,muted,false).setPadding(0,0,0,dp(16));
         LinearLayout c=card(ink);
         String pick=null;
         for(String d:devices){
@@ -115,11 +115,12 @@ public class MainActivity extends Activity {
         if(pick!=null)label(c,"Измерение  "+at(SyncJob.time(data.optJSONObject(pick),"HEART_RATE")),15,Color.WHITE,false);
         label(c,"Отчёт  "+at(data.optLong("at"))+"\nДиск  "+at(p.getLong("sent",0)),14,0xffc7e9e3,false);
         label(c,busy?p.getString("state","Обработка…"):p.getString("log","Выберите источник и запустите проверку").split("\n")[0],14,Color.WHITE,false);
+        if(p.contains("driveStatus"))label(c,p.getString("driveStatus",""),14,0xffc7e9e3,false);
         if(!busy)button(c,cloud?"Обновить и отправить на Диск":"Обновить на телефоне",true,()->SyncJob.submit(this,null));
         button(root,"Скопировать диагностику",false,()->{
-            String msg="WatchRelay beta 2 · Android "+Build.VERSION.SDK_INT+" · "+(file?"SQLite":"ROOT")+" · "+
+            String msg="WatchRelay beta 3 · Android "+Build.VERSION.SDK_INT+" · "+(file?"SQLite":"ROOT")+" · "+
                     (SyncJob.busy?p.getString("state",""):p.getString("log","Нет событий").split("\n")[0]);
-            getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("WatchRelay",msg));
+            getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("WatchRelay",msg+" · "+p.getString("driveStatus","")));
             toast("Скопировано без показателей здоровья");
         });
         button(root,screenshots?"Запретить снимки экрана":"Разрешить скриншот до выхода",false,()->{
@@ -170,34 +171,70 @@ public class MainActivity extends Activity {
             label(c,(pending?"Задание зарегистрировано":"Задания нет")+". 0 выключает автосбор. Android может задерживать запуск.",14,muted,false);
             c=card(Color.WHITE);label(c,"Google Диск",19,ink,true);
             label(c,"Папка WatchRelay-GB  ·  "+(cloud?"выгрузка включена":"только локально"),14,muted,false);
+            label(c,p.getString("driveStatus","При подключении проверим доступ без отправки файлов."),15,ink,true);
+            if(!cloud)button(c,"Параметры Android OAuth",false,()->{
+                String config="org.watchrelay.control\nFF:C6:B1:A4:18:D1:09:44:16:83:A4:01:57:F4:EE:34:FD:61:93:2D";
+                new AlertDialog.Builder(this).setTitle("Пакет и SHA-1 релиза").setMessage(config)
+                    .setPositiveButton("Копировать",(d,i)->getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("OAuth",config)))
+                    .setNegativeButton("Закрыть",null).show();
+            });
             button(c,cloud?"Отключить отправку":"Подключить Google Диск",false,()->{
-                if(cloud)p.edit().putBoolean("cloud",false).apply();
+                if(cloud)driveState(false,"Отправка отключена");
                 else confirm("При каждом обновлении загружать отчёты обоих часов, включая ЭКГ, в отдельную папку Google Диска? Старые файлы не удаляются.",this::auth);
             });
         }
         c=card(Color.WHITE);label(c,"Журнал",18,ink,true);label(c,p.getString("log","Нет событий"),13,muted,false);
         scroll.post(()->scroll.scrollTo(0,y));
     }
+    void driveState(boolean enabled,String status){
+        String line=SyncJob.at(System.currentTimeMillis()/1000)+"  "+status;
+        p.edit().putBoolean("cloud",enabled).putString("driveStatus",line).apply();
+    }
     void auth(){
-        Cloud.auth(this).addOnSuccessListener(this,r->{
-            try{
-                if(r.hasResolution())startIntentSenderForResult(r.getPendingIntent().getIntentSender(),2,null,0,0,0);
-                else linked(r);
-            }catch(Exception e){toast("Проверьте разрешения Google");}
-        }).addOnFailureListener(this,e->toast("Проверьте Google Play и регистрацию OAuth для WatchRelay"));
+        driveState(false,"Ожидание ответа Google…");
+        try{
+            Cloud.auth(this).addOnSuccessListener(r->{
+                try{
+                    if(r.hasResolution()){
+                        if(isFinishing()||isDestroyed()){driveState(false,"Повторите вход после возврата в приложение");return;}
+                        startIntentSenderForResult(r.getPendingIntent().getIntentSender(),2,null,0,0,0);
+                    }else linked(r);
+                }catch(Exception e){driveState(false,Cloud.explain(e));}
+            }).addOnFailureListener(e->driveState(false,Cloud.explain(e)))
+                .addOnCanceledListener(()->driveState(false,"Запрос авторизации Google прерван"));
+        }catch(Exception e){driveState(false,Cloud.explain(e));}
     }
     void linked(AuthorizationResult r){
-        if(r.getAccessToken()!=null)p.edit().putBoolean("cloud",true).apply();
-        else toast("Нет доступа к Диску");
+        String token=r.getAccessToken();
+        if(token==null||token.isEmpty()){driveState(false,"Google не предоставил доступ к Диску");return;}
+        driveState(false,"Проверяем доступ к Диску…");
+        SyncJob.queue.execute(()->{
+            try{
+                new Cloud(token).probe();
+                driveState(true,"Диск подключён. Для выгрузки нажмите «Обновить и отправить на Диск»");
+            }catch(Exception e){driveState(false,Cloud.explain(e));}
+        });
+    }
+    void driveResult(int code,Intent data){
+        if(data==null){
+            driveState(false,"Google вернул пустой ответ ("+code+"). Проверьте Android OAuth и тестовые аккаунты");
+            return;
+        }
+        try{
+            AuthorizationResult result=Identity.getAuthorizationClient(this).getAuthorizationResultFromIntent(data);
+            if(code==RESULT_OK)linked(result);
+            else driveState(false,"Подключение прервано · Android "+code);
+        }catch(Exception e){driveState(false,Cloud.explain(e)+" · Android "+code);}
     }
     protected void onActivityResult(int request,int code,Intent data){
         super.onActivityResult(request,code,data);
+        if(request==2){driveResult(code,data);return;}
         if(code!=RESULT_OK||data==null)return;
         try{
             if(request==1){
                 getContentResolver().takePersistableUriPermission(data.getData(),Intent.FLAG_GRANT_READ_URI_PERMISSION);
                 p.edit().putString("uri",data.getData().toString()).apply();
-            }else if(request==2)linked(Identity.getAuthorizationClient(this).getAuthorizationResultFromIntent(data));
+            }
             else if(request==3)SyncJob.queue.execute(()->{
                 try(ZipOutputStream zip=new ZipOutputStream(getContentResolver().openOutputStream(data.getData()))){
                     for(File f:new File(getNoBackupFilesDir(),"reports").listFiles()){

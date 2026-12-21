@@ -18,11 +18,55 @@ final class Cloud {
             Collections.singletonList(new Scope("https://www.googleapis.com/auth/drive.file"))).build();
         return Identity.getAuthorizationClient(c).authorize(r);
     }
+    static final class Failure extends IOException {
+        Failure(String message){super(message);}
+    }
+    static String explain(Throwable ex){
+        if(ex instanceof java.util.concurrent.ExecutionException && ex.getCause()!=null)ex=ex.getCause();
+        if(ex instanceof Failure)return ex.getMessage();
+        if(ex instanceof com.google.android.gms.common.api.ApiException){
+            int code=((com.google.android.gms.common.api.ApiException)ex).getStatusCode();
+            String hint;
+            switch(code){
+                case 10:hint="Проверьте Android OAuth, пакет и SHA-1";break;
+                case 7:hint="Ошибка сети. Проверьте подключение";break;
+                case 16:case 12501:hint="Авторизация отменена или прервана";break;
+                case 4:hint="Нужен вход в аккаунт Google";break;
+                case 17:hint="Проверьте доступность Google Play Services";break;
+                default:hint="Проверьте OAuth и доступ аккаунта в Google Cloud";
+            }
+            return "Google "+code+" · "+hint;
+        }
+        if(ex instanceof java.net.UnknownHostException)return "Нет связи с Google";
+        if(ex instanceof java.net.SocketTimeoutException || ex instanceof java.util.concurrent.TimeoutException)return "Истекло время ожидания Google";
+        return "Не удалось подключиться · "+ex.getClass().getSimpleName();
+    }
+    static Failure serverError(int status,InputStream body){
+        String reason="";
+        if(body!=null)try(InputStream in=body){
+            byte[] data=new byte[8192];
+            int len=0,n;
+            while(len<data.length&&(n=in.read(data,len,data.length-len))>0)len+=n;
+            String message=new String(data,0,len,StandardCharsets.UTF_8);
+            for(String allowed:new String[]{"SERVICE_DISABLED","accessNotConfigured","ACCESS_TOKEN_SCOPE_INSUFFICIENT","insufficientPermissions","storageQuotaExceeded","rateLimitExceeded","userRateLimitExceeded"})
+                if(message.contains(allowed)){reason=allowed;break;}
+        }catch(IOException ignored){}
+        String hint="";
+        if(status==401)hint=" · Подключите аккаунт заново";
+        else if(reason.equals("SERVICE_DISABLED")||reason.equals("accessNotConfigured"))hint=" · Включите Google Drive API в проекте OAuth";
+        else if(reason.equals("storageQuotaExceeded"))hint=" · Недостаточно места на Диске";
+        else if(status==403)hint=" · Проверьте права доступа и квоты Drive API";
+        return new Failure("Drive HTTP "+status+(reason.isEmpty()?"":" · "+reason)+hint);
+    }
     final String token;
+    Cloud(String token){this.token=token;}
+    void probe()throws Exception{
+        request("drive/v3/files?pageSize=1&fields=files(id)",null,null).getJSONArray("files");
+    }
     Cloud(Context c)throws Exception{
         AuthorizationResult r=Tasks.await(auth(c),40,TimeUnit.SECONDS);
         token=r.getAccessToken();
-        if(r.hasResolution()||token==null)throw new IOException();
+        if(r.hasResolution()||token==null||token.isEmpty())throw new Failure("Подключите Google Диск заново");
     }
     JSONObject request(String path,String type,byte[] data)throws Exception{
         HttpURLConnection conn=(HttpURLConnection)new URL("https://www.googleapis.com/"+path).openConnection();
@@ -36,7 +80,8 @@ final class Cloud {
                 conn.setFixedLengthStreamingMode(data.length);
                 try(OutputStream out=conn.getOutputStream()){out.write(data);}
             }
-            if(conn.getResponseCode()/100!=2)throw new IOException("HTTP "+conn.getResponseCode());
+            int status=conn.getResponseCode();
+            if(status/100!=2)throw serverError(status,conn.getErrorStream());
             try(InputStream in=conn.getInputStream()){
                 ByteArrayOutputStream buf=new ByteArrayOutputStream();Snapshot.copy(in,buf);
                 return new JSONObject(buf.toString("UTF-8"));

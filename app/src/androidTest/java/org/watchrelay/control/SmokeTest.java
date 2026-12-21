@@ -10,6 +10,24 @@ import org.json.JSONObject;
 import static org.junit.Assert.*;
 
 public class SmokeTest {
+    @Test public void driveCancellationIsVisible(){
+        Context c=ApplicationProvider.getApplicationContext();
+        SyncJob.prefs(c).edit().clear().commit();
+        try(ActivityScenario<MainActivity> a=ActivityScenario.launch(MainActivity.class)){
+            a.onActivity(activity->activity.onActivityResult(2,android.app.Activity.RESULT_CANCELED,null));
+            a.recreate();
+            assertTrue(SyncJob.prefs(c).getString("driveStatus","").contains("пустой ответ"));
+            assertFalse(SyncJob.prefs(c).getBoolean("cloud",true));
+        }
+    }
+    @Test public void safeDriveErrors(){
+        String body="SERVICE_DISABLED private-sample";
+        String message=Cloud.serverError(403,new java.io.ByteArrayInputStream(body.getBytes())).getMessage();
+        assertTrue(message.contains("SERVICE_DISABLED"));
+        assertFalse(message.contains("private-sample"));
+        assertTrue(Cloud.explain(new com.google.android.gms.common.api.ApiException(
+          new com.google.android.gms.common.api.Status(10,"private-sample"))).contains("SHA-1"));
+    }
     @Test public void shellSnapshotAndJournal() throws Exception {
         Context c=ApplicationProvider.getApplicationContext();
         File dbFile=new File(c.getFilesDir(),"fixture.db");

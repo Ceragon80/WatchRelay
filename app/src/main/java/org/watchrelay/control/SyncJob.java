@@ -97,15 +97,17 @@ public final class SyncJob extends JobService {
                 if(p.getBoolean("cloud",false)){
                     phase="Отчёт на телефоне. Диск не подтверждён, проверьте сеть и вход";
                     p.edit().putString("state","Сверка с Google Диском…").apply();
-                    new Cloud(c).send(archive);
+                    try{new Cloud(c).send(archive);}
+                    catch(Exception failure){throw new Cloud.Failure(Cloud.explain(failure));}
                     result="Файлы на Диске проверены";
-                    p.edit().putLong("sent",System.currentTimeMillis()/1000).apply();
+                    p.edit().putLong("sent",System.currentTimeMillis()/1000).putString("driveStatus","Диск подключён · файлы проверены").apply();
                 }
                 success=true;
                 if(late)result+=" · данные часов устарели";
                 if(obj.getJSONArray("issues").length()>0)result+=" · есть ограничения";
             }catch(Exception|LinkageError ex){
                 result=ex instanceof Snapshot.Problem ? ex.getMessage() : phase+" ("+ex.getClass().getSimpleName()+")";
+                if(ex instanceof Cloud.Failure){result="Отчёт сохранён локально · "+ex.getMessage();p.edit().putString("driveStatus",ex.getMessage()).apply();}
                 if(ex instanceof IOException && !(ex instanceof Snapshot.Problem)){
                     String why=String.valueOf(ex.getMessage());
                     for(String code:new String[]{"ENOSPC","EACCES","EPERM","ENOENT","EPIPE","EROFS","EIO"})
