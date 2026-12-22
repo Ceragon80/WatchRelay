@@ -1,0 +1,27 @@
+name: Android tunnel compatibility
+on:
+  push:
+    branches: [test/android-tunnel]
+    paths: [.github/workflows/tunnel-test.yml]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: openai/tunnel-client
+          ref: 72a71696e39463b60e1b9a9eb87fe98d75c3aec1
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - name: Cross compile official client for Android arm64 without credentials
+        run: |
+          set -eu
+          GOOS=android GOARCH=arm64 CGO_ENABLED=0 go build -mod=readonly -trimpath -o /tmp/client ./cmd/client
+          file /tmp/client
+          readelf -h /tmp/client | grep -E 'DYN|AArch64'
