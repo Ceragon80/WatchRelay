@@ -24,6 +24,17 @@ public class TunnelTest {
                 String help=new String(java.nio.file.Files.readAllBytes(log.toPath()),"UTF-8");
                 assertTrue(help.substring(0,Math.min(500,help.length())),help.contains("tunnel")&&p.exitValue()==0);
             }finally{p.destroyForcibly();log.delete();}
+            // Smoke the real run command, not only help. Never send a real key or hit OpenAI.
+            ProcessBuilder offline=TunnelActivity.offlineClient(c,path,path+"h");
+            File startupLog=new File(c.getCacheDir(),"startup.log");
+            java.lang.Process running=offline.redirectOutput(startupLog).start();
+            try{
+                boolean exited=running.waitFor(8,TimeUnit.SECONDS);
+                if(exited){
+                    String raw=new String(java.nio.file.Files.readAllBytes(startupLog.toPath()),"UTF-8");
+                    fail("Offline client exited early: "+running.exitValue()+" "+TunnelActivity.safeLocalLine(raw).substring(0,Math.min(800,TunnelActivity.safeLocalLine(raw).length())));
+                }
+            }finally{running.destroyForcibly();startupLog.delete();new File(path+"h").delete();}
         }finally{server.callAttr("stop");}
         assertFalse(new File(path).exists());
     }

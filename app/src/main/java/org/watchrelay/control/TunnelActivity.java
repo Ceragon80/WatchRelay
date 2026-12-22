@@ -35,6 +35,7 @@ public class TunnelActivity extends Activity {
         note("WatchRelay  /  MCP").setTextSize(24);
         state=note("Остановлен");
         button("Проверить MCP без ключа",()->launch(true));
+        button("Проверить запуск клиента без ключа",this::probeRuntime);
         note("Сеанс до 10 минут. Оставьте экран открытым. При сворачивании соединение закрывается. Для чата используйте второй экран или разделите экран.");
         id=add(new EditText(this));id.setHint("tunnel_…");id.setSingleLine(true);
         id.setText(SyncJob.prefs(this).getString("tunnelId",""));
@@ -72,6 +73,57 @@ public class TunnelActivity extends Activity {
         if(l.contains("connection refused")||l.contains("network is unreachable")||l.contains("timeout")||l.contains("deadline exceeded"))return "Ошибка сети или тайм-аут";
         if(l.contains("unix socket")||l.contains("unix-socket")||l.contains("bind:"))return "Ошибка локального сокета";
         return "";
+    }
+    // Offline preflight: same run arguments, fake credentials, only a loopback control-plane.
+    static ProcessBuilder offlineClient(android.content.Context c,String path,String health){
+        ProcessBuilder pb=client(c,"tunnel_0123456789abcdef0123456789abcdef",path,health);
+        pb.command().add("--control-plane.base-url=http://127.0.0.1:1");
+        pb.environment().put("CONTROL_PLANE_API_KEY","sk-watchrelay-local-probe-not-a-real-key");
+        pb.environment().put("HOME",c.getFilesDir().getPath());
+        return pb;
+    }
+    static String safeLocalLine(String line){
+        return line.replaceAll("(?i)sk-[a-z0-9_\\-]+","[key]")
+            .replaceAll("(?i)tunnel_[a-z0-9_]+","[tunnel]")
+            .replaceAll("https?://\\S+","[url]")
+            .replaceAll("[\\p{Cntrl}]"," ").trim();
+    }
+    void probeRuntime(){
+        if(worker!=null)return;
+        cancelled=false;state.setText("Проверка запуска без ключа…");
+        worker=new Thread(()->{
+            PyObject server=null;String msg="Ошибка локальной проверки";
+            final String path=getCacheDir()+"/d"+Long.toHexString(System.nanoTime()),health=path+"h";
+            try{
+                synchronized(Python.class){if(!Python.isStarted())Python.start(new AndroidPlatform(getApplicationContext()));}
+                PyObject api=Python.getInstance().getModule("relay_mcp");
+                server=api.callAttr("start",path,new File(getNoBackupFilesDir(),"reports").getPath(),false);
+                ProcessBuilder pb=offlineClient(this,path,health);
+                java.lang.Process p=pb.start();child=p;
+                AtomicReference<String> detail=new AtomicReference<>("");
+                Thread output=new Thread(()->{
+                    try(BufferedReader br=new BufferedReader(new InputStreamReader(p.getInputStream(),StandardCharsets.UTF_8))){
+                        String line;
+                        while((line=br.readLine())!=null){
+                            String safe=safeLocalLine(line);
+                            if(!safe.isEmpty())detail.set(safe.substring(0,Math.min(240,safe.length())));
+                        }
+                    }catch(java.io.IOException ignored){}
+                },"tunnel-local-probe");
+                output.setDaemon(true);output.start();
+                if(p.waitFor(8,TimeUnit.SECONDS)){
+                    output.join(1000);
+                    msg="Локальный запуск: код "+p.exitValue()+" · "+detail.get();
+                }else msg="Локальный клиент не завершился за 8 с · тестовый сетевой адрес недоступен намеренно";
+            }catch(Exception|LinkageError e){msg="Ошибка локального запуска · "+e.getClass().getSimpleName();}
+            finally{
+                if(child!=null)child.destroyForcibly();child=null;
+                if(server!=null)try{server.callAttr("stop");}catch(Exception ignored){}
+                new File(health).delete();
+                String result=msg;runOnUiThread(()->{worker=null;state.setText(cancelled?"Остановлен":result);});
+            }
+        });
+        worker.start();
     }
     void launch(boolean test){
         if(worker!=null)return;
