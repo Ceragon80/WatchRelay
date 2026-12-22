@@ -78,6 +78,10 @@ public final class SyncJob extends JobService {
         }
     }
     static synchronized boolean submit(Context context,Runnable done,Attempt task){
+        return submit(context,done,task,false);
+    }
+    static void localOnly(Context c){submit(c,null,null,true);}
+    private static synchronized boolean submit(Context context,Runnable done,Attempt task,boolean local){
         if(busy)return false;
         final boolean retry=task!=null&&task.retry;
         final boolean automatic=task!=null;
@@ -109,7 +113,7 @@ public final class SyncJob extends JobService {
                 String fetch=uri.isEmpty()?"off":"file",baseline="{}";
                 if(uri.isEmpty()&&(chat||!automatic)&&p.getBoolean("watchFetch",true)){
                     phase="Проверка меток до синхронизации";
-                    if(!Python.isStarted())Python.start(new AndroidPlatform(c));
+                    synchronized(Python.class){if(!Python.isStarted())Python.start(new AndroidPlatform(c));}
                     baseline=Python.getInstance().getModule("engine").callAttr("before_fetch",gb.getAbsolutePath()).toString();
                     if(chat&&!attempt.allowed(c))throw new CancellationException();
                     p.edit().putString("state","Запрос к Gadgetbridge…").apply();
@@ -130,7 +134,7 @@ public final class SyncJob extends JobService {
                 catch(Exception ignored){wipe(new File(dir,"hc"));}
                 phase="Обработка SQLite. Проверьте формат базы и наличие данных";
                 p.edit().putString("state","Проверка данных…").apply();
-                if(!Python.isStarted())Python.start(new AndroidPlatform(c));
+                synchronized(Python.class){if(!Python.isStarted())Python.start(new AndroidPlatform(c));}
                 String json=Python.getInstance().getModule("engine").callAttr("generate",dir.getAbsolutePath(),
                         p.getString("first","Fit5"),p.getInt("days",14),phone,
                         chat?"chat_request":retry?"network_retry":automatic?"scheduled":"manual",p.getInt("interval",0),p.getLong("autoSent",0),attempt.request,fetch,baseline).toString();
@@ -146,7 +150,7 @@ public final class SyncJob extends JobService {
                 p.edit().putString("report",json).putString("reserve",obj.optString("reserve")).apply();
                 result="Локальный отчёт готов";
                 if(chat&&!attempt.allowed(c))throw new CancellationException();
-                if(p.getBoolean("cloud",false)){
+                if(!local&&p.getBoolean("cloud",false)){
                     phase="Отчёт на телефоне. Диск не подтверждён, проверьте сеть и вход";
                     p.edit().putString("state","Сверка с Google Диском…").apply();
                     Runnable guard=()->{

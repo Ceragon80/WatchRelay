@@ -1,7 +1,7 @@
 name: Android APK
 on:
   push:
-    branches: [main, standalone]
+    branches: [main, standalone, beta9-mcp]
   workflow_dispatch:
 permissions:
   contents: read
@@ -23,6 +23,34 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+      - uses: actions/checkout@v4
+        with:
+          repository: openai/tunnel-client
+          ref: 72a71696e39463b60e1b9a9eb87fe98d75c3aec1
+          path: upstream
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - name: Build and package Android tunnel probes
+        run: |
+          set -euo pipefail
+          out="$PWD/app/src/main/jniLibs"
+          mkdir -p "$out"/{arm64-v8a,x86_64}
+          ndk=$(ls -d "$ANDROID_HOME"/ndk/* | sort -V | tail -1)
+          cd upstream
+          export GOOS=android CGO_ENABLED=1
+          for spec in arm64:arm64-v8a:aarch64 amd64:x86_64:x86_64; do
+            IFS=: read -r arch abi prefix <<< "$spec"
+            export CC="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/$prefix-linux-android26-clang"
+            GOARCH="$arch" go build -mod=readonly -trimpath -ldflags="-s -w" -o "$out/$abi/libtunnel.so" ./cmd/client
+            file "$out/$abi/libtunnel.so"
+          done
+          cd ..
+          mkdir -p app/src/main/assets/tunnel-client
+          cp upstream/LICENSE app/src/main/assets/tunnel-client/
+          if test -f upstream/NOTICE; then cp upstream/NOTICE app/src/main/assets/tunnel-client/; fi
       - name: Test rules
         run: python3 -m unittest discover -s tests -v
       - name: Build unsigned release
@@ -85,6 +113,34 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
+      - uses: actions/checkout@v4
+        with:
+          repository: openai/tunnel-client
+          ref: 72a71696e39463b60e1b9a9eb87fe98d75c3aec1
+          path: upstream
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - name: Build and package Android tunnel probes
+        run: |
+          set -euo pipefail
+          out="$PWD/app/src/main/jniLibs"
+          mkdir -p "$out"/{arm64-v8a,x86_64}
+          ndk=$(ls -d "$ANDROID_HOME"/ndk/* | sort -V | tail -1)
+          cd upstream
+          export GOOS=android CGO_ENABLED=1
+          for spec in arm64:arm64-v8a:aarch64 amd64:x86_64:x86_64; do
+            IFS=: read -r arch abi prefix <<< "$spec"
+            export CC="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/$prefix-linux-android26-clang"
+            GOARCH="$arch" go build -mod=readonly -trimpath -ldflags="-s -w" -o "$out/$abi/libtunnel.so" ./cmd/client
+            file "$out/$abi/libtunnel.so"
+          done
+          cd ..
+          mkdir -p app/src/main/assets/tunnel-client
+          cp upstream/LICENSE app/src/main/assets/tunnel-client/
+          if test -f upstream/NOTICE; then cp upstream/NOTICE app/src/main/assets/tunnel-client/; fi
       - name: Start clean Android emulator and exercise local sync
         run: |
           set -euo pipefail
@@ -106,3 +162,4 @@ jobs:
             adb logcat -d -s AndroidRuntime:E TestRunner:E | tail -65
             exit 1
           }
+

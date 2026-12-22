@@ -111,7 +111,7 @@ public class MainActivity extends Activity {
         boolean busy=SyncJob.busy,cloud=p.getBoolean("cloud",false),file=!p.getString("uri","").isEmpty();
         long now=System.currentTimeMillis()/1000;
         label(root,"WatchRelay",29,ink,true);
-        label(root,"1.0  /  БЕТА 8     •     Время МСК",13,muted,false).setPadding(0,0,0,dp(16));
+        label(root,"1.0  /  БЕТА 9     •     Время МСК",13,muted,false).setPadding(0,0,0,dp(16));
         LinearLayout c=card(ink);
         String pick=null;
         for(String d:devices){
@@ -127,6 +127,8 @@ public class MainActivity extends Activity {
         if(Recovery.pending(this))label(c,"Ждём повторной выгрузки · отчёт будет собран заново",14,Color.WHITE,false);
         if(p.contains("driveStatus"))label(c,p.getString("driveStatus",""),14,0xffc7e9e3,false);
         if(!busy)button(c,cloud?"Обновить и отправить на Диск":"Обновить на телефоне",true,()->SyncJob.submit(this,null));
+        if(!busy&&cloud)button(c,"Обновить только на телефоне",false,()->SyncJob.localOnly(this));
+        button(root,"MCP  ·  Проверка и сеанс",false,()->startActivity(new Intent(this,TunnelActivity.class)));
         boolean scheduled=getSystemService(android.app.job.JobScheduler.class).getPendingJob(SyncJob.ID)!=null;
         String priorities=name(first)+" → "+name(devices[1])+(p.getBoolean("phone",false)&&!file?" → телефон":"");
         label(root,priorities,15,ink,true);
@@ -177,7 +179,7 @@ public class MainActivity extends Activity {
                 SyncJob.submit(this,null);
             }));
         button(root,"Скопировать диагностику",false,()->{
-            String msg="WatchRelay beta 8 · Android "+Build.VERSION.SDK_INT+" · "+(file?"SQLite":"ROOT")+" · "+
+            String msg="WatchRelay beta 9 · Android "+Build.VERSION.SDK_INT+" · "+(file?"SQLite":"ROOT")+" · "+
                     (SyncJob.busy?p.getString("state",""):p.getString("log","Нет событий").split("\n")[0]);
             getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("WatchRelay",msg+" · "+p.getString("driveStatus","")+" · "+priorities+" · запросы чата "+chat+" · расписание "+(scheduled?p.getInt("interval",0):0)+" мин · авто на Диске "+at(p.getLong("autoSent",0))+" · "+p.getString("reserve","")));
             toast("Скопировано без показателей здоровья");
