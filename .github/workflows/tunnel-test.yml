@@ -8,20 +8,90 @@ permissions:
 jobs:
   probe:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 22
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
       - uses: actions/checkout@v4
         with:
           repository: openai/tunnel-client
           ref: 72a71696e39463b60e1b9a9eb87fe98d75c3aec1
+          path: upstream
           persist-credentials: false
       - uses: actions/setup-go@v5
         with:
           go-version: '1.27.5'
           cache: false
-      - name: Cross compile official client for Android arm64 without credentials
+      - name: Build and package Android tunnel probes
         run: |
-          set -eu
-          GOOS=android GOARCH=arm64 CGO_ENABLED=0 go build -mod=readonly -trimpath -o /tmp/client ./cmd/client
-          file /tmp/client
-          readelf -h /tmp/client | grep -E 'DYN|AArch64'
+          set -euo pipefail
+          out="$PWD/app/src/debug/jniLibs"
+          mkdir -p "$out"/{arm64-v8a,x86_64}
+          ndk=$(ls -d "$ANDROID_HOME"/ndk/* | sort -V | tail -1)
+          cd upstream
+          export GOOS=android CGO_ENABLED=1
+          for spec in arm64:arm64-v8a:aarch64 amd64:x86_64:x86_64; do
+            IFS=: read -r arch abi prefix <<< "$spec"
+            export CC="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/$prefix-linux-android26-clang"
+            GOARCH="$arch" go build -mod=readonly -trimpath -ldflags="-s -w" -o "$out/$abi/libtunnel.so" ./cmd/client
+            file "$out/$abi/libtunnel.so"
+          done
+          cd ..
+          echo 'android.packaging.jniLibs.useLegacyPackaging = true' >> app/build.gradle
+          cat > app/src/androidTest/java/org/watchrelay/control/TunnelTest.java <<'JAVA'
+          package org.watchrelay.control;
+          import android.content.Context;
+          import androidx.test.core.app.ApplicationProvider;
+          import java.io.*;
+          import java.util.concurrent.TimeUnit;
+          import static org.junit.Assert.*;
+          public class TunnelTest {
+            @org.junit.Test public void embeddedClient() throws Exception {
+              Context c=ApplicationProvider.getApplicationContext();
+              File exe=new File(c.getApplicationInfo().nativeLibraryDir,"libtunnel.so");
+              assertTrue(exe.toString(),exe.canExecute());
+              File log=new File(c.getCacheDir(),"tunnel-help.txt");
+              ProcessBuilder b=new ProcessBuilder(exe.getPath(),"--help");
+              b.environment().put("HOME",c.getFilesDir().getPath());
+              Process p=b.redirectErrorStream(true).redirectOutput(log).start();
+              try {
+                assertTrue(p.waitFor(25,TimeUnit.SECONDS));
+                String help=new String(java.nio.file.Files.readAllBytes(log.toPath()),"UTF-8");
+                assertEquals(help,0,p.exitValue());
+                assertTrue(help,help.toLowerCase().contains("tunnel"));
+              } finally {p.destroyForcibly();log.delete();}
+            }
+          }
+          JAVA
+      - name: Start clean Android emulator and exercise local sync
+        run: |
+          set -euo pipefail
+          sudo chmod 666 /dev/kvm
+          export PATH="$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+          sdkmanager "system-images;android-33;google_apis;x86_64" >/dev/null
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | avdmanager create avd -n relay -p "$ANDROID_AVD_HOME/relay.avd" -k "system-images;android-33;google_apis;x86_64"
+          test -f "$ANDROID_AVD_HOME/relay.avd/config.ini"
+          printf 'avd.ini.encoding=UTF-8\npath=%s/relay.avd\ntarget=android-33\n' "$ANDROID_AVD_HOME" > "$ANDROID_AVD_HOME/relay.ini"
+          emulator -list-avds | grep -Fx relay
+          emulator -avd relay -no-snapshot -no-window -no-audio -no-boot-anim -gpu swiftshader -cores 2 > /tmp/avd.log 2>&1 &
+          export AVPID=$!
+          trap 'tail -20 /tmp/avd.log; adb emu kill || true' EXIT
+          timeout 240 bash -c 'until adb shell getprop sys.boot_completed 2>/dev/null | grep -q 1; do kill -0 "$AVPID" || exit 1; sleep 3; done'
+          adb shell input keyevent 82
+          gradle --no-daemon :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=org.watchrelay.control.TunnelTest || {
+            adb logcat -d -s AndroidRuntime:E TestRunner:E | tail -65
+            exit 1
+          }
