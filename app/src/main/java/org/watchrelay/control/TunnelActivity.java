@@ -58,7 +58,7 @@ public class TunnelActivity extends Activity {
     static ProcessBuilder client(android.content.Context c,String tunnel,String path,String health){
         return new ProcessBuilder(c.getApplicationInfo().nativeLibraryDir+"/libtunnel.so","run",
             "--control-plane.tunnel-id="+tunnel,"--mcp.server-url=channel=main,url=http://localhost/mcp,unix-socket="+path,
-            "--health.unix-socket="+health,"--log.level=warn")
+            "--health.unix-socket="+health,"--log.format=struct-text","--log.level=warn")
             .directory(c.getCacheDir()).redirectErrorStream(true);
     }
     // Never log or display the original client output: it may contain private values.
