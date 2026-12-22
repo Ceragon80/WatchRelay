@@ -8,6 +8,11 @@ import com.chaquo.python.Python;
 import com.chaquo.python.PyObject;
 import com.chaquo.python.android.AndroidPlatform;
 import java.io.File;
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
+import java.util.Locale;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.TimeUnit;
 
 public class TunnelActivity extends Activity {
@@ -53,12 +58,25 @@ public class TunnelActivity extends Activity {
         return new ProcessBuilder(c.getApplicationInfo().nativeLibraryDir+"/libtunnel.so","run",
             "--control-plane.tunnel-id="+tunnel,"--mcp.server-url=channel=main,url=http://localhost/mcp,unix-socket="+path,
             "--health.unix-socket="+health,"--log.level=warn")
-            .directory(c.getCacheDir()).redirectErrorStream(true).redirectOutput(new File("/dev/null"));
+            .directory(c.getCacheDir()).redirectErrorStream(true);
+    }
+    // Never log or display the original client output: it may contain private values.
+    static String diagnostic(String line){
+        String l=line.toLowerCase(Locale.ROOT);
+        if(l.contains("invalid tunnel id")||l.contains("tunnel id is required"))return "Неверный ID туннеля";
+        if(l.contains("api key is required")||l.contains("invalid api key")||l.contains("unauthorized")||l.contains("401"))return "Ошибка авторизации (ключ / 401)";
+        if(l.contains("forbidden")||l.contains("permission denied")||l.contains("403"))return "Отказ в доступе (права / 403)";
+        if(l.contains("unknown flag")||l.contains("flag provided but not defined")||l.contains("configuration error")||l.contains("mcp server url is required"))return "Ошибка конфигурации клиента";
+        if(l.contains("no such host")||l.contains("dns resolution failed"))return "Ошибка DNS";
+        if(l.contains("x509")||l.contains("certificate")||l.contains("tls handshake"))return "Ошибка TLS / сертификата";
+        if(l.contains("connection refused")||l.contains("network is unreachable")||l.contains("timeout")||l.contains("deadline exceeded"))return "Ошибка сети или тайм-аут";
+        if(l.contains("unix socket")||l.contains("unix-socket")||l.contains("bind:"))return "Ошибка локального сокета";
+        return "";
     }
     void launch(boolean test){
         if(worker!=null)return;
         String t=id.getText().toString().trim();
-        if(!test&&(!t.matches("tunnel_[a-zA-Z0-9_-]{8,100}")||key.length()<12)){state.setText("Проверьте ID и ключ");return;}
+        if(!test&&(!t.matches("tunnel_(?:[a-z0-9]{4}_)?[a-z0-9]{32}")||key.length()<12)){state.setText("Проверьте ID и ключ");return;}
         boolean share=!test&&allow.isChecked();
         if(!test)SyncJob.prefs(this).edit().putString("tunnelId",t).apply();
         String path=getCacheDir()+"/m"+Long.toHexString(System.nanoTime()),health=path+"h";
@@ -81,11 +99,25 @@ public class TunnelActivity extends Activity {
                 }else if(!cancelled){
                     pb.environment().put("HOME",getFilesDir().getPath());
                     child=pb.start();pb.environment().remove("CONTROL_PLANE_API_KEY");
+                    final java.lang.Process running=child;
+                    final AtomicReference<String> diag=new AtomicReference<>("");
+                    Thread reader=new Thread(()->{
+                        try(BufferedReader br=new BufferedReader(new InputStreamReader(running.getInputStream(),StandardCharsets.UTF_8))){
+                            String line;while((line=br.readLine())!=null){
+                                String code=diagnostic(line);
+                                if(!code.isEmpty())diag.set(code);
+                            }
+                        }catch(java.io.IOException ignored){}
+                    },"tunnel-status");
+                    reader.setDaemon(true);reader.start();
                     long end=SystemClock.elapsedRealtime()+600000;
                     while(!cancelled&&SystemClock.elapsedRealtime()<end){
-                        if(child.waitFor(1,TimeUnit.SECONDS)){msg="Клиент завершился · код "+child.exitValue()+" · проверьте настройки";break;}
+                        if(running.waitFor(1,TimeUnit.SECONDS)){
+                            reader.join(1000);
+                            msg="Клиент завершился · код "+running.exitValue()+" · "+(diag.get().isEmpty()?"Причина не классифицирована":diag.get());break;
+                        }
                         boolean ready=api.callAttr("ready",health).toBoolean();
-                        String label=(ready?"Клиент готов":"Ожидание готовности")+" · "+(share?"отчёт доступен":"только статус")+" · "+Math.max(0,(end-SystemClock.elapsedRealtime())/1000)+" с";
+                        String label=(ready?"Клиент готов":"Ожидание готовности")+" · "+(share?"отчёт доступен":"только статус")+" · "+Math.max(0,(end-SystemClock.elapsedRealtime())/1000)+" с"+(diag.get().isEmpty()?"":" · "+diag.get());
                         runOnUiThread(()->{if(!cancelled)state.setText(label);});
                     }
                 }
