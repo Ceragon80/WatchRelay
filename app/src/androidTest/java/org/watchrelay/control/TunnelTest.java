@@ -7,6 +7,19 @@ import com.chaquo.python.android.AndroidPlatform;
 import java.util.concurrent.TimeUnit;
 import static org.junit.Assert.*;
 public class TunnelTest {
+    @org.junit.Test public void metadataStatus() throws Exception {
+        String id="tunnel_0123456789abcdef0123456789abcdef";
+        assertEquals("ID: доступ подтверждён",TunnelActivity.metadataResult(0,"{\"id\":\""+id+"\"}",id));
+        assertEquals("ID: HTTP 403",TunnelActivity.metadataResult(1,"{\"error\":{\"status_code\":403,\"message\":\"sk-private\"}}",id));
+        assertEquals("ID: результат не определён",TunnelActivity.metadataResult(1,"sk-private 403",id));
+        Context c=ApplicationProvider.getApplicationContext();
+        ProcessBuilder pb=TunnelActivity.metadataClient(c,id);
+        pb.command().add("--help");
+        File log=new File(c.getCacheDir(),"metadata-help.log");
+        java.lang.Process p=pb.redirectOutput(log).start();
+        try{assertTrue(p.waitFor(25,TimeUnit.SECONDS));assertEquals(0,p.exitValue());}
+        finally{p.destroyForcibly();log.delete();}
+    }
     @org.junit.Test public void session() throws Exception {
         Context c=ApplicationProvider.getApplicationContext();
         if(!Python.isStarted())Python.start(new AndroidPlatform(c));

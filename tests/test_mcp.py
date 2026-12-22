@@ -40,3 +40,14 @@ class ReportTest(unittest.TestCase):
     def test_mixed_reports(self):
         (self.folder/'WR_Minutes.txt').write_text('{}')
         self.assertTrue(self.call('watch_pulse')['result']['isError'])
+
+class HealthTest(unittest.TestCase):
+    def test_scoped_http_status(self):
+        snap={'ready':False,'components':{'oauth':{'state':'pending'},'control-plane':{'details':{'http_status':403,'last_error':'secret'}}}}
+        label=m.health_label(snap)
+        self.assertIn('OpenAI: HTTP 403',label)
+        self.assertIn('OAuth: ожидание',label)
+        self.assertNotIn('secret',label)
+    def test_wait_is_not_success(self):
+        self.assertIn('запрос ещё не подтверждён',m.health_label({'ready':True}))
+        self.assertIn('ответ получен',m.health_label({'components':{'control-plane':{'details':{'last_success':'ok'}}}}))

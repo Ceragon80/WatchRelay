@@ -134,6 +134,34 @@ def request(path,method,url,body=None):
 def ready(path):
     try:return request(path,'GET','/readyz')[0]==200
     except Exception:return False
+def health_label(snapshot):
+    # Only known categories and numeric HTTP codes are shown; no payloads, URLs, or keys.
+    components=snapshot.get('components',{})
+    poll=components.get('control-plane',{})
+    details=poll.get('details',{})
+    status=details.get('http_status')
+    if type(status) is int and 400<=status<=599:
+        remote='OpenAI: HTTP '+str(status)
+    elif details.get('consecutive_failures',0)>0:
+        remote='OpenAI: '+{'timeout':'тайм-аут','network_error':'ошибка сети'}.get(details.get('failure_category'),'ошибка запроса')
+    elif details.get('last_success'):
+        remote='OpenAI: ответ получен'
+    elif details.get('last_attempt'):
+        remote='OpenAI: ожидание ответа'
+    else:
+        remote='OpenAI: запрос ещё не подтверждён'
+    oauth=components.get('oauth',{}).get('state')
+    oauth_label={'pending':'ожидание','failed':'ошибка','complete':'готов','not_advertised':'не объявлен','disabled':'отключён'}.get(oauth,'нет сведений')
+    local='Клиент: готов' if snapshot.get('ready') is True else 'Клиент: ожидание готовности'
+    return local+' · OAuth: '+oauth_label+' · '+remote
+
+def health_status(path):
+    try:
+        code,raw=request(path,'GET','/health?details=true')
+        if code==200:return health_label(json.loads(raw))
+    except Exception:pass
+    return 'Диагностика клиента ещё недоступна'
+
 def probe(path):
     for method,params in [('initialize',{}),('tools/list',{}),('tools/call',{'name':'relay_status'}),('tools/call',{'name':'watch_pulse'})]:
         code,b=request(path,'POST','/mcp',json.dumps(dict(jsonrpc='2.0',id=1,method=method,params=params)))

@@ -9,6 +9,9 @@ import com.chaquo.python.PyObject;
 import com.chaquo.python.android.AndroidPlatform;
 import java.io.File;
 import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import org.json.JSONObject;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
@@ -73,6 +76,45 @@ public class TunnelActivity extends Activity {
         if(l.contains("connection refused")||l.contains("network is unreachable")||l.contains("timeout")||l.contains("deadline exceeded"))return "Ошибка сети или тайм-аут";
         if(l.contains("unix socket")||l.contains("unix-socket")||l.contains("bind:"))return "Ошибка локального сокета";
         return "";
+    }
+    // The same restricted runtime key is used for a read-only metadata request.
+    static ProcessBuilder metadataClient(android.content.Context c,String tunnel){
+        ProcessBuilder pb=new ProcessBuilder(c.getApplicationInfo().nativeLibraryDir+"/libtunnel.so","admin","--json","tunnels","get",tunnel)
+            .directory(c.getCacheDir()).redirectErrorStream(true);
+        pb.environment().remove("OPENAI_ADMIN_KEY");
+        pb.environment().remove("OPENAI_API_KEY");
+        pb.environment().put("HOME",c.getFilesDir().getPath());
+        return pb;
+    }
+    static String metadataResult(int exit,String json,String tunnel){
+        try{
+            JSONObject response=new JSONObject(json);
+            if(exit==0&&tunnel.equals(response.optString("id")))return "ID: доступ подтверждён";
+            JSONObject error=response.optJSONObject("error");
+            int status=error==null?0:error.optInt("status_code");
+            if(status>=400&&status<=599)return "ID: HTTP "+status;
+        }catch(Exception ignored){}
+        return "ID: результат не определён";
+    }
+    String checkMetadata(String tunnel,ProcessBuilder session)throws Exception{
+        ProcessBuilder pb=metadataClient(this,tunnel);
+        pb.environment().put("CONTROL_PLANE_API_KEY",session.environment().get("CONTROL_PLANE_API_KEY"));
+        java.lang.Process p=pb.start();child=p;pb.environment().remove("CONTROL_PLANE_API_KEY");
+        ByteArrayOutputStream buf=new ByteArrayOutputStream();
+        Thread reader=new Thread(()->{
+            try(InputStream in=p.getInputStream()){
+                byte[] chunk=new byte[2048];int n;
+                while((n=in.read(chunk))!=-1)if(buf.size()<32768)buf.write(chunk,0,Math.min(n,32768-buf.size()));
+            }catch(java.io.IOException ignored){}
+        },"tunnel-metadata");
+        reader.setDaemon(true);reader.start();
+        try{
+            if(cancelled)return "ID: отменено";
+            if(!p.waitFor(15,TimeUnit.SECONDS))return "ID: тайм-аут";
+            reader.join(1000);
+            if(reader.isAlive())return "ID: результат не определён";
+            return metadataResult(p.exitValue(),buf.toString("UTF-8"),tunnel);
+        }finally{p.destroyForcibly();child=null;}
     }
     // Offline preflight: same run arguments, fake credentials, only a loopback control-plane.
     static ProcessBuilder offlineClient(android.content.Context c,String path,String health){
@@ -150,6 +192,10 @@ public class TunnelActivity extends Activity {
                     msg="MCP работает локально · 5 инструментов · доступ к пульсу закрыт";
                 }else if(!cancelled){
                     pb.environment().put("HOME",getFilesDir().getPath());
+                    String metadata=checkMetadata(t,pb);
+                    if(cancelled)return;
+                    if(metadata.equals("ID: HTTP 401")||metadata.equals("ID: HTTP 403")||metadata.equals("ID: HTTP 404")){msg=metadata+" · доступ к метаданным туннеля не получен";return;}
+                    runOnUiThread(()->{if(!cancelled)state.setText(metadata+" · запуск клиента…");});
                     child=pb.start();pb.environment().remove("CONTROL_PLANE_API_KEY");
                     final java.lang.Process running=child;
                     final AtomicReference<String> diag=new AtomicReference<>("");
@@ -166,10 +212,10 @@ public class TunnelActivity extends Activity {
                     while(!cancelled&&SystemClock.elapsedRealtime()<end){
                         if(running.waitFor(1,TimeUnit.SECONDS)){
                             reader.join(1000);
-                            msg="Клиент завершился · код "+running.exitValue()+" · "+(diag.get().isEmpty()?"Причина не классифицирована":diag.get());break;
+                            msg=metadata+" · Клиент завершился · код "+running.exitValue()+" · "+(diag.get().isEmpty()?"Причина не классифицирована":diag.get());break;
                         }
-                        boolean ready=api.callAttr("ready",health).toBoolean();
-                        String label=(ready?"Клиент готов":"Ожидание готовности")+" · "+(share?"отчёт доступен":"только статус")+" · "+Math.max(0,(end-SystemClock.elapsedRealtime())/1000)+" с"+(diag.get().isEmpty()?"":" · "+diag.get());
+                        String status=api.callAttr("health_status",health).toString();
+                        String label=metadata+" · "+status+" · "+(share?"отчёт доступен":"только статус")+" · "+Math.max(0,(end-SystemClock.elapsedRealtime())/1000)+" с"+(diag.get().isEmpty()?"":" · журнал: "+diag.get());
                         runOnUiThread(()->{if(!cancelled)state.setText(label);});
                     }
                 }
